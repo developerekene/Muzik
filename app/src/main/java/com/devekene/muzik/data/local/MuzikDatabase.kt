@@ -19,9 +19,11 @@ import kotlinx.coroutines.launch
         BluetoothDeviceProfileEntity::class,
         TrackLyricsEntity::class,
         TrackBookmarkEntity::class,
-        ListeningSessionEntity::class
+        ListeningSessionEntity::class,
+        SmartPlaylistRuleEntity::class,
+        StudioDraftProjectEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class MuzikDatabase : RoomDatabase() {
@@ -89,6 +91,49 @@ abstract class MuzikDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN moodTag TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN bpm INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN folderPath TEXT NOT NULL DEFAULT 'Local Music'")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN fileSizeBytes INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN customAlbumArtUri TEXT")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN trackYear INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN trackNumber INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS smart_playlist_rules (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL,
+                        subtitle TEXT NOT NULL,
+                        moodFilter TEXT,
+                        minBpm INTEGER NOT NULL,
+                        maxBpm INTEGER NOT NULL,
+                        losslessOnly INTEGER NOT NULL,
+                        favoritesOnly INTEGER NOT NULL,
+                        neverPlayedOnly INTEGER NOT NULL,
+                        minDurationSec INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS studio_draft_projects (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        title TEXT NOT NULL,
+                        style TEXT NOT NULL,
+                        bpm INTEGER NOT NULL,
+                        prompt TEXT NOT NULL,
+                        payloadJson TEXT NOT NULL,
+                        voiceFilePath TEXT,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): MuzikDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -96,7 +141,7 @@ abstract class MuzikDatabase : RoomDatabase() {
                     MuzikDatabase::class.java,
                     "muzik_studio.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build().also { db ->
                         INSTANCE = db

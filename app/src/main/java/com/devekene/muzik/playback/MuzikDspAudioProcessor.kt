@@ -8,6 +8,7 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.devekene.muzik.data.model.MasteringProfile
 import com.devekene.muzik.data.model.StemMixState
+import com.devekene.muzik.data.model.TenBandEqState
 import com.devekene.muzik.data.model.VisualizerFrame
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +21,7 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.pow
+import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tanh
 
@@ -40,6 +42,27 @@ class MuzikDspAudioProcessor : BaseAudioProcessor() {
 
     @Volatile
     private var masteringProfile: MasteringProfile = MasteringProfile.OFF
+
+    // 10-band stereo parametric peaking EQ (31Hz..16kHz)
+    @Volatile
+    private var tenBandEnabled: Boolean = false
+
+    @Volatile
+    private var tenBandGainsDb: FloatArray = FloatArray(10) { 0f }
+
+    @Volatile
+    private var tenBandDirty: Boolean = true
+
+    private var eqSampleRate: Int = 44100
+    private val b0 = FloatArray(10) { 1f }
+    private val b1 = FloatArray(10) { 0f }
+    private val b2 = FloatArray(10) { 0f }
+    private val a1 = FloatArray(10) { 0f }
+    private val a2 = FloatArray(10) { 0f }
+    private val z1L = FloatArray(10) { 0f }
+    private val z2L = FloatArray(10) { 0f }
+    private val z1R = FloatArray(10) { 0f }
+    private val z2R = FloatArray(10) { 0f }
 
     // 1st-order crossover states (stereo)
     private var lpBassL = 0f
@@ -76,16 +99,64 @@ class MuzikDspAudioProcessor : BaseAudioProcessor() {
         masteringProfile = profile
     }
 
+    fun updateTenBandEq(enabled: Boolean, gainsDb: List<Float>) {
+        tenBandEnabled = enabled
+        val arr = FloatArray(10) { idx ->
+            gainsDb.getOrElse(idx) { 0f }.coerceIn(-12f, 12f)
+        }
+        tenBandGainsDb = arr
+        tenBandDirty = true
+    }
+
     fun resetVisualizerToIdle() {
         smoothedBands.fill(0.03f)
         smoothedBeat = 0f
         _visualizerFrame.value = VisualizerFrame()
     }
 
+    private fun recomputeBiquadCoefficients(sampleRate: Int) {
+        val sr = sampleRate.coerceAtLeast(8000).toDouble()
+        val gains = tenBandGainsDb
+        val freqs = TenBandEqState.FREQUENCIES_HZ
+        val q = 1.41
+        for (i in 0 until 10) {
+            val gainDb = gains[i].toDouble()
+            val fc = freqs[i].toDouble().coerceAtMost(sr * 0.45)
+            if (abs(gainDb) < 0.05) {
+                b0[i] = 1f
+                b1[i] = 0f
+                b2[i] = 0f
+                a1[i] = 0f
+                a2[i] = 0f
+                continue
+            }
+            val a = 10.0.pow(gainDb / 40.0)
+            val w0 = 2.0 * PI * fc / sr
+            val cosW0 = cos(w0)
+            val alpha = sin(w0) / (2.0 * q)
+
+            val rawB0 = 1.0 + alpha * a
+            val rawB1 = -2.0 * cosW0
+            val rawB2 = 1.0 - alpha * a
+            val rawA0 = 1.0 + alpha / a
+            val rawA1 = -2.0 * cosW0
+            val rawA2 = 1.0 - alpha / a
+
+            b0[i] = (rawB0 / rawA0).toFloat()
+            b1[i] = (rawB1 / rawA0).toFloat()
+            b2[i] = (rawB2 / rawA0).toFloat()
+            a1[i] = (rawA1 / rawA0).toFloat()
+            a2[i] = (rawA2 / rawA0).toFloat()
+        }
+        eqSampleRate = sampleRate
+        tenBandDirty = false
+    }
+
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
             throw UnhandledAudioFormatException(inputAudioFormat)
         }
+        tenBandDirty = true
         return inputAudioFormat
     }
 
@@ -101,6 +172,10 @@ class MuzikDspAudioProcessor : BaseAudioProcessor() {
         masterLowR = 0f
         masterPrevL = 0f
         masterPrevR = 0f
+        z1L.fill(0f)
+        z2L.fill(0f)
+        z1R.fill(0f)
+        z2R.fill(0f)
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -153,6 +228,11 @@ class MuzikDspAudioProcessor : BaseAudioProcessor() {
             abs(bGain - 1f) > 0.01f ||
             abs(iGain - 1f) > 0.01f
 
+        val eqActive = tenBandEnabled && tenBandGainsDb.any { abs(it) >= 0.05f }
+        if (eqActive && (tenBandDirty || eqSampleRate != sampleRate)) {
+            recomputeBiquadCoefficients(sampleRate)
+        }
+
         val rgEnabled = replayGainEnabled
         val rgTarget = targetLufs
         val master = masteringProfile
@@ -174,7 +254,6 @@ class MuzikDspAudioProcessor : BaseAudioProcessor() {
             var r = if (channels > 1) samples[baseIdx + 1] / 32768f else l
 
             if (stemsActive) {
-                // Crossover decomposition
                 lpBassL += bassAlpha * (l - lpBassL)
                 lpBassR += bassAlpha * (r - lpBassR)
 
@@ -184,17 +263,14 @@ class MuzikDspAudioProcessor : BaseAudioProcessor() {
                 val bassL = lpBassL
                 val bassR = lpBassR
 
-                // Mid/Side separation on mid-high band (210Hz - 3.8kHz)
                 val midBandL = lpVocalHiL - lpBassL
                 val midBandR = lpVocalHiR - lpBassR
                 val centerMid = (midBandL + midBandR) * 0.5f
                 val sideMid = (midBandL - midBandR) * 0.5f
 
-                // High frequency air/hats (>3.8kHz)
                 val hiL = l - lpVocalHiL
                 val hiR = r - lpVocalHiR
 
-                // Transient energy for drum punch separation
                 val diffEnergy = (abs(l - prevSampleL) + abs(r - prevSampleR)) * 0.5f
                 transientEnv = transientEnv * 0.92f + diffEnergy * 0.08f
                 val drumTransient = ((diffEnergy - transientEnv * 0.6f).coerceIn(0f, 1f) * 1.4f).coerceIn(0f, 1f)
@@ -213,6 +289,23 @@ class MuzikDspAudioProcessor : BaseAudioProcessor() {
 
                 l = vocalsL * vGain + drumsL * dGain + cleanBassL * bGain + instL * iGain
                 r = vocalsR * vGain + drumsR * dGain + cleanBassR * bGain + instR * iGain
+            }
+
+            // 10-Band Parametric Peaking Biquad Bank (Direct Form II Transposed)
+            if (eqActive) {
+                for (band in 0 until 10) {
+                    val cb0 = b0[band]
+                    if (cb0 == 1f && b1[band] == 0f) continue
+                    val yL = cb0 * l + z1L[band]
+                    z1L[band] = b1[band] * l - a1[band] * yL + z2L[band]
+                    z2L[band] = b2[band] * l - a2[band] * yL
+                    l = yL
+
+                    val yR = cb0 * r + z1R[band]
+                    z1R[band] = b1[band] * r - a1[band] * yR + z2R[band]
+                    z2R[band] = b2[band] * r - a2[band] * yR
+                    r = yR
+                }
             }
 
             prevSampleL = l
@@ -261,8 +354,7 @@ class MuzikDspAudioProcessor : BaseAudioProcessor() {
             masterPrevL = l
             masterPrevR = r
 
-            // Soft safety ceiling if stems/AGC pushed above 0dBFS
-            if (stemsActive || rgEnabled) {
+            if (stemsActive || eqActive || rgEnabled) {
                 if (abs(l) > 0.92f) l = tanh(l.toDouble()).toFloat()
                 if (abs(r) > 0.92f) r = tanh(r.toDouble()).toFloat()
             }
@@ -300,7 +392,6 @@ class MuzikDspAudioProcessor : BaseAudioProcessor() {
         estimatedLufs: Float
     ) {
         val n = count.coerceAtMost(256)
-        // 24 logarithmic center frequencies from 55 Hz to 14 kHz
         val minFreq = 55.0
         val maxFreq = minOf(14000.0, effectiveRate * 0.45)
         val logMin = ln(minFreq)
@@ -310,7 +401,6 @@ class MuzikDspAudioProcessor : BaseAudioProcessor() {
         for (band in 0 until 24) {
             val frac = band / 23.0
             val freq = exp(logMin + frac * (logMax - logMin))
-            // Lightweight Goertzel power estimate at target frequency
             val omega = 2.0 * PI * freq / effectiveRate.coerceAtLeast(4000)
             val coeff = 2.0 * cos(omega)
             var sPrev = 0.0

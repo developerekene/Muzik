@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.devekene.muzik.data.model.MasteringProfile
 import com.devekene.muzik.data.model.ThemeMode
@@ -36,7 +37,12 @@ data class UserAudioPreferences(
     val targetLufs: Float = -14f,
     val masteringProfile: MasteringProfile = MasteringProfile.OFF,
     val visualizerMode: VisualizerMode = VisualizerMode.STUDIO_BARS,
-    val albumAdaptiveTheme: Boolean = true
+    val albumAdaptiveTheme: Boolean = true,
+    val tenBandEqEnabled: Boolean = false,
+    val tenBandGainsDb: List<Float> = List(10) { 0f },
+    val activeAutoEqId: String? = null,
+    val minDurationFilterSec: Int = 0,
+    val excludedFolders: Set<String> = emptySet()
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -60,6 +66,11 @@ class SettingsDataStore(private val context: Context) {
         val MASTERING_PROFILE = stringPreferencesKey("mastering_profile")
         val VISUALIZER_MODE = stringPreferencesKey("visualizer_mode")
         val ALBUM_ADAPTIVE_THEME = booleanPreferencesKey("album_adaptive_theme")
+        val TEN_BAND_ENABLED = booleanPreferencesKey("ten_band_enabled")
+        val TEN_BAND_GAINS_CSV = stringPreferencesKey("ten_band_gains_csv")
+        val ACTIVE_AUTO_EQ_ID = stringPreferencesKey("active_auto_eq_id")
+        val MIN_DURATION_FILTER_SEC = intPreferencesKey("min_duration_filter_sec")
+        val EXCLUDED_FOLDERS = stringSetPreferencesKey("excluded_folders")
     }
 
     val preferencesFlow: Flow<UserAudioPreferences> = context.settingsDataStore.data.map { prefs ->
@@ -68,6 +79,9 @@ class SettingsDataStore(private val context: Context) {
         val levelsCsv = prefs[Keys.BAND_LEVELS_CSV] ?: "0,0,0,0,0"
         val levels = levelsCsv.split(",").mapNotNull { it.trim().toIntOrNull() }
             .ifEmpty { listOf(0, 0, 0, 0, 0) }
+        val tenBandCsv = prefs[Keys.TEN_BAND_GAINS_CSV] ?: "0,0,0,0,0,0,0,0,0,0"
+        val tenBand = tenBandCsv.split(",").mapNotNull { it.trim().toFloatOrNull() }
+            .let { parsed -> if (parsed.size == 10) parsed else List(10) { 0f } }
         val mastering = runCatching {
             MasteringProfile.valueOf(prefs[Keys.MASTERING_PROFILE] ?: MasteringProfile.OFF.name)
         }.getOrDefault(MasteringProfile.OFF)
@@ -93,7 +107,12 @@ class SettingsDataStore(private val context: Context) {
             targetLufs = prefs[Keys.TARGET_LUFS] ?: -14f,
             masteringProfile = mastering,
             visualizerMode = vizMode,
-            albumAdaptiveTheme = prefs[Keys.ALBUM_ADAPTIVE_THEME] ?: true
+            albumAdaptiveTheme = prefs[Keys.ALBUM_ADAPTIVE_THEME] ?: true,
+            tenBandEqEnabled = prefs[Keys.TEN_BAND_ENABLED] ?: false,
+            tenBandGainsDb = tenBand,
+            activeAutoEqId = prefs[Keys.ACTIVE_AUTO_EQ_ID]?.takeIf { it.isNotBlank() },
+            minDurationFilterSec = prefs[Keys.MIN_DURATION_FILTER_SEC] ?: 0,
+            excludedFolders = prefs[Keys.EXCLUDED_FOLDERS] ?: emptySet()
         )
     }
 
@@ -119,6 +138,27 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.BASS_BOOST] = bassBoost
             prefs[Keys.VIRTUALIZER] = virtualizer
         }
+    }
+
+    suspend fun setTenBandEq(enabled: Boolean, bandGainsDb: List<Float>, activeAutoEqId: String?) {
+        val safe = if (bandGainsDb.size == 10) bandGainsDb else List(10) { 0f }
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.TEN_BAND_ENABLED] = enabled
+            prefs[Keys.TEN_BAND_GAINS_CSV] = safe.joinToString(",") { String.format("%.2f", it) }
+            if (activeAutoEqId.isNullOrBlank()) {
+                prefs.remove(Keys.ACTIVE_AUTO_EQ_ID)
+            } else {
+                prefs[Keys.ACTIVE_AUTO_EQ_ID] = activeAutoEqId
+            }
+        }
+    }
+
+    suspend fun setMinDurationFilterSec(seconds: Int) {
+        context.settingsDataStore.edit { it[Keys.MIN_DURATION_FILTER_SEC] = seconds.coerceIn(0, 600) }
+    }
+
+    suspend fun setExcludedFolders(folders: Set<String>) {
+        context.settingsDataStore.edit { it[Keys.EXCLUDED_FOLDERS] = folders }
     }
 
     suspend fun setCrossfadeDurationMs(durationMs: Int) {

@@ -25,7 +25,9 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.OfflinePin
@@ -594,7 +596,9 @@ fun AddToPlaylistBottomSheet(
 fun TrackDetailsBottomSheet(
     track: AudioTrack,
     onDismiss: () -> Unit,
-    onPlay: () -> Unit
+    onPlay: () -> Unit,
+    onEditTags: (() -> Unit)? = null,
+    onTrimTrack: (() -> Unit)? = null
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -605,7 +609,7 @@ fun TrackDetailsBottomSheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ArtworkImage(
-                    artUri = track.albumArtUri,
+                    artUri = track.effectiveAlbumArtUri,
                     contentDescription = null,
                     modifier = Modifier.size(64.dp),
                     cornerRadius = 14.dp
@@ -630,9 +634,53 @@ fun TrackDetailsBottomSheet(
             DetailSpecRow("Bitrate", if (track.bitrateKbps > 0) "${track.bitrateKbps} kbps" else "Variable / Lossless")
             DetailSpecRow("Fidelity Class", if (track.isLossless) "Hi-Res / Lossless" else "Standard Compressed")
             DetailSpecRow("Genre", track.genre)
+            DetailSpecRow("Assigned Mood", track.resolvedMood?.label ?: "Unassigned")
+            if (track.bpm > 0) {
+                DetailSpecRow("Tempo", "${track.bpm} BPM")
+            }
             DetailSpecRow("Playback Mode", "Local Offline Storage")
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(16.dp))
+
+            if (onEditTags != null || onTrimTrack != null) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (onEditTags != null) {
+                        FilledTonalButton(
+                            onClick = {
+                                onDismiss()
+                                onEditTags()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("details_edit_tags_button")
+                        ) {
+                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Edit Tags & Art")
+                        }
+                    }
+                    if (onTrimTrack != null) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onTrimTrack()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("details_trim_track_button")
+                        ) {
+                            Icon(Icons.Rounded.ContentCut, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Trim / Sample")
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
             Button(
                 onClick = {
                     onPlay()
@@ -706,7 +754,7 @@ fun QueueBottomSheet(
                             modifier = Modifier.padding(10.dp)
                         ) {
                             ArtworkImage(
-                                artUri = track.albumArtUri,
+                                artUri = track.effectiveAlbumArtUri,
                                 contentDescription = null,
                                 modifier = Modifier.size(42.dp),
                                 cornerRadius = 8.dp

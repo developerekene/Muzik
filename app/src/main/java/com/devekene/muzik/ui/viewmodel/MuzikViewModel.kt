@@ -16,33 +16,48 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.devekene.muzik.ai.AiDjMixPlan
 import com.devekene.muzik.ai.AiSmartDjEngine
+import com.devekene.muzik.ai.CleanedTrackTags
+import com.devekene.muzik.ai.MoodScannerEngine
 import com.devekene.muzik.data.local.UserAudioPreferences
 import com.devekene.muzik.data.model.AudioOutputDevice
 import com.devekene.muzik.data.model.AudioTrack
 import com.devekene.muzik.data.model.BluetoothDeviceProfile
 import com.devekene.muzik.data.model.BluetoothSyncState
 import com.devekene.muzik.data.model.CategoryGroup
+import com.devekene.muzik.data.model.DuplicateTrackGroup
 import com.devekene.muzik.data.model.EqPreset
 import com.devekene.muzik.data.model.EqualizerState
+import com.devekene.muzik.data.model.FolderSummary
+import com.devekene.muzik.data.model.HeadphoneAutoEqProfile
 import com.devekene.muzik.data.model.LibraryTab
 import com.devekene.muzik.data.model.ListeningStatsSummary
 import com.devekene.muzik.data.model.MasteringProfile
+import com.devekene.muzik.data.model.MoodScanProgress
+import com.devekene.muzik.data.model.MuzikMood
 import com.devekene.muzik.data.model.PlayerState
 import com.devekene.muzik.data.model.PlaylistSummary
 import com.devekene.muzik.data.model.RepeatModeState
 import com.devekene.muzik.data.model.SleepTimerState
+import com.devekene.muzik.data.model.SmartPlaylistRule
+import com.devekene.muzik.data.model.SmartPlaylistSummary
 import com.devekene.muzik.data.model.StemMixState
+import com.devekene.muzik.data.model.TenBandEqState
 import com.devekene.muzik.data.model.ThemeMode
 import com.devekene.muzik.data.model.TrackBookmark
 import com.devekene.muzik.data.model.VisualizerFrame
 import com.devekene.muzik.data.model.VisualizerMode
+import com.devekene.muzik.data.repository.BackupRestoreSummary
+import com.devekene.muzik.data.repository.SmartPlaylistEngine
 import com.devekene.muzik.playback.AudioEngineLocator
+import com.devekene.muzik.playback.HeadphoneAutoEqCatalog
 import com.devekene.muzik.playback.LrcLine
 import com.devekene.muzik.playback.LrcParser
 import com.devekene.muzik.playback.MuzikPlaybackService
+import com.devekene.muzik.playback.TrimmedClipResult
 import com.devekene.muzik.sync.SyncPlaybackCommand
 import com.devekene.muzik.sync.SyncRole
 import com.devekene.muzik.sync.SyncSessionState
+import com.devekene.muzik.widget.MuzikWidgetUpdater
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -91,6 +106,7 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
     private val dspAudioProcessor = AudioEngineLocator.getDspAudioProcessor()
     private val localSyncManager = AudioEngineLocator.getLocalSyncManager(appContext)
     private val smartDjEngine = AiSmartDjEngine()
+    private val moodScannerEngine = MoodScannerEngine(appContext)
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
@@ -106,6 +122,9 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
     val preferences: StateFlow<UserAudioPreferences> = repository.userPreferences
         .stateIn(viewModelScope, SharingStarted.Eagerly, UserAudioPreferences())
 
+    val rawAllTracks: StateFlow<List<AudioTrack>> = repository.rawAllTracks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val allTracks: StateFlow<List<AudioTrack>> = repository.allTracks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -120,6 +139,30 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
 
     val playlists: StateFlow<List<PlaylistSummary>> = repository.playlists
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val smartPlaylists: StateFlow<List<SmartPlaylistSummary>> = repository.smartPlaylists
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val folderSummaries: StateFlow<List<FolderSummary>> = combine(rawAllTracks, preferences) { tracks, prefs ->
+        SmartPlaylistEngine.computeFolderSummaries(tracks, prefs.excludedFolders)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val duplicateGroups: StateFlow<List<DuplicateTrackGroup>> = rawAllTracks
+        .map { SmartPlaylistEngine.findDuplicateGroups(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val tenBandEqState: StateFlow<TenBandEqState> = preferences
+        .map { prefs ->
+            TenBandEqState(
+                isTenBandEnabled = prefs.tenBandEqEnabled,
+                bandGainsDb = prefs.tenBandGainsDb,
+                activeAutoEqId = prefs.activeAutoEqId
+            )
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, TenBandEqState())
+
+    private val _moodScanProgress = MutableStateFlow(MoodScanProgress())
+    val moodScanProgress: StateFlow<MoodScanProgress> = _moodScanProgress.asStateFlow()
 
     val bluetoothProfiles: StateFlow<List<BluetoothDeviceProfile>> = repository.bluetoothProfiles
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -142,7 +185,7 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
                     name = artist,
                     subtitle = "$albumCount ${if (albumCount == 1) "album" else "albums"} • ${list.size} ${if (list.size == 1) "track" else "tracks"}",
                     trackCount = list.size,
-                    coverArtUri = list.firstNotNullOfOrNull { it.albumArtUri },
+                    coverArtUri = list.firstNotNullOfOrNull { it.effectiveAlbumArtUri },
                     hasLossless = list.any { it.isLossless }
                 )
             }
@@ -158,7 +201,7 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
                     name = album,
                     subtitle = "$primaryArtist • ${list.size} ${if (list.size == 1) "track" else "tracks"}",
                     trackCount = list.size,
-                    coverArtUri = list.firstNotNullOfOrNull { it.albumArtUri },
+                    coverArtUri = list.firstNotNullOfOrNull { it.effectiveAlbumArtUri },
                     hasLossless = list.any { it.isLossless }
                 )
             }
@@ -173,7 +216,7 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
                     name = genre,
                     subtitle = "${list.size} ${if (list.size == 1) "track" else "tracks"}",
                     trackCount = list.size,
-                    coverArtUri = list.firstNotNullOfOrNull { it.albumArtUri },
+                    coverArtUri = list.firstNotNullOfOrNull { it.effectiveAlbumArtUri },
                     hasLossless = list.any { it.isLossless }
                 )
             }
@@ -270,6 +313,7 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
                 AudioEngineLocator.crossfadeDurationMs = prefs.crossfadeDurationMs
                 dspAudioProcessor.updateReplayGain(prefs.replayGainEnabled, prefs.targetLufs)
                 dspAudioProcessor.updateMasteringProfile(prefs.masteringProfile)
+                dspAudioProcessor.updateTenBandEq(prefs.tenBandEqEnabled, prefs.tenBandGainsDb)
                 bluetoothManager.updateSyncPreferences(
                     autoResumeOnConnect = prefs.bluetoothAutoResume,
                     autoEqOnBluetooth = prefs.bluetoothAutoEq,
@@ -320,7 +364,10 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     _statusBanner.value = "Applied ${device.name} profile (${profile.eqPresetName} • ${profile.targetVolumePercent}% vol)"
                 } else {
-                    if (prefs.bluetoothAutoEq) {
+                    val autoEqMatch = HeadphoneAutoEqCatalog.findBestMatchForDeviceName(device.name)
+                    if (prefs.bluetoothAutoEq && autoEqMatch != null) {
+                        applyAutoEqProfile(autoEqMatch)
+                    } else if (prefs.bluetoothAutoEq) {
                         val targetPreset = equalizerState.value.presets
                             .firstOrNull { it.name == prefs.bluetoothEqPresetName }
                         if (targetPreset != null) {
@@ -333,7 +380,11 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
                             controller.play()
                         }
                     }
-                    _statusBanner.value = "Bluetooth synced with ${device.name}"
+                    _statusBanner.value = if (autoEqMatch != null && prefs.bluetoothAutoEq) {
+                        "AutoEQ calibrated for ${autoEqMatch.name}"
+                    } else {
+                        "Bluetooth synced with ${device.name}"
+                    }
                 }
             }
         }
@@ -548,6 +599,12 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
                 playbackPitch = controller.playbackParameters.pitch
             )
         }
+        MuzikWidgetUpdater.updateWidgets(
+            context = appContext,
+            title = matchedTrack?.title,
+            artist = matchedTrack?.artist,
+            isPlaying = controller.isPlaying
+        )
     }
 
     private fun startPositionTicker() {
@@ -650,7 +707,7 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
                 .setAlbumTitle(track.album)
                 .setGenre(track.genre)
                 .apply {
-                    track.albumArtUri?.let { setArtworkUri(Uri.parse(it)) }
+                    track.effectiveAlbumArtUri?.let { setArtworkUri(Uri.parse(it)) }
                 }
                 .build()
             MediaItem.Builder()
@@ -689,7 +746,7 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
             .setAlbumTitle(track.album)
             .setGenre(track.genre)
             .apply {
-                track.albumArtUri?.let { setArtworkUri(Uri.parse(it)) }
+                track.effectiveAlbumArtUri?.let { setArtworkUri(Uri.parse(it)) }
             }
             .build()
         val mediaItem = MediaItem.Builder()
@@ -1261,6 +1318,250 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshBluetoothDevices() {
         bluetoothManager.refreshDevices(emitConnectEvent = false)
     }
+
+    fun pausePlayback() {
+        mediaController?.pause()
+    }
+
+    // --- Feature 11: Dedicated Moods Scanner & Random Mood Playback ---
+    fun playRandomTrackForMood(mood: MuzikMood) {
+        val matching = allTracks.value.filter { it.resolvedMood == mood }
+        if (matching.isEmpty()) {
+            _statusBanner.value = "No songs tagged as ${mood.label} yet — tap Scan Offline in Moods!"
+            return
+        }
+        val currentId = _playerState.value.currentTrack?.id
+        val pool = if (matching.size > 1) matching.filter { it.id != currentId }.ifEmpty { matching } else matching
+        val chosen = pool.random()
+        val remaining = matching.filter { it.id != chosen.id }.shuffled()
+        val moodQueue = listOf(chosen) + remaining
+        playQueue(moodQueue, 0, shuffle = false)
+        _statusBanner.value = "${mood.label} Mood: Playing \"${chosen.title}\""
+    }
+
+    fun scanAllLocalMoods() {
+        if (_moodScanProgress.value.isScanning) return
+        val tracks = allTracks.value
+        if (tracks.isEmpty()) {
+            _statusBanner.value = "Scan or import local audio files first."
+            return
+        }
+        viewModelScope.launch {
+            _moodScanProgress.value = MoodScanProgress(
+                isScanning = true,
+                scannedCount = 0,
+                totalCount = tracks.size,
+                statusMessage = "Analyzing acoustic energy, tempo & mood…"
+            )
+            try {
+                tracks.forEachIndexed { idx, track ->
+                    val result = moodScannerEngine.analyzeTrackLocally(track)
+                    repository.updateTrackMoodAndBpm(track.id, result.mood.id, result.bpm)
+                    _moodScanProgress.value = MoodScanProgress(
+                        isScanning = true,
+                        scannedCount = idx + 1,
+                        totalCount = tracks.size,
+                        statusMessage = "Tagged ${idx + 1}/${tracks.size}: ${track.title} → ${result.mood.label}"
+                    )
+                }
+                _moodScanProgress.value = MoodScanProgress(
+                    isScanning = false,
+                    scannedCount = tracks.size,
+                    totalCount = tracks.size,
+                    statusMessage = "Assigned moods & BPM to all ${tracks.size} local songs!"
+                )
+                _statusBanner.value = "Mood scan complete for ${tracks.size} songs"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _moodScanProgress.value = MoodScanProgress(
+                    isScanning = false,
+                    statusMessage = e.localizedMessage ?: "Mood scan interrupted."
+                )
+            }
+        }
+    }
+
+    fun refineMoodsWithAi() {
+        if (_moodScanProgress.value.isScanning) return
+        val tracks = allTracks.value
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            _moodScanProgress.value = MoodScanProgress(
+                isScanning = true,
+                scannedCount = 0,
+                totalCount = tracks.size.coerceAtMost(40),
+                statusMessage = "Deep AI mood & BPM analysis in progress…"
+            )
+            try {
+                val refined = moodScannerEngine.refineMoodsWithAi(tracks)
+                refined.forEach { res ->
+                    repository.updateTrackMoodAndBpm(res.trackId, res.mood.id, res.bpm)
+                }
+                _moodScanProgress.value = MoodScanProgress(
+                    isScanning = false,
+                    scannedCount = refined.size,
+                    totalCount = refined.size,
+                    statusMessage = "AI refined moods for ${refined.size} tracks!"
+                )
+                _statusBanner.value = "AI refined moods & BPM for ${refined.size} tracks"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _moodScanProgress.value = MoodScanProgress(
+                    isScanning = false,
+                    statusMessage = e.localizedMessage ?: "AI Mood Refine unavailable offline."
+                )
+                _statusBanner.value = "AI Mood Refine failed — try Scan Offline anytime."
+            }
+        }
+    }
+
+    fun reassignTrackMood(track: AudioTrack, mood: MuzikMood) {
+        viewModelScope.launch {
+            repository.updateTrackMoodAndBpm(track.id, mood.id, track.bpm)
+            _statusBanner.value = "Moved \"${track.title}\" to ${mood.label}"
+        }
+    }
+
+    // --- Feature 3: ID3 Tag Editor & Custom Cover Art ---
+    fun updateTrackMetadata(
+        trackId: Long,
+        title: String,
+        artist: String,
+        album: String,
+        genre: String,
+        moodTag: String,
+        bpm: Int,
+        year: Int,
+        trackNumber: Int,
+        customArtUri: String?
+    ) {
+        viewModelScope.launch {
+            repository.updateTrackMetadata(
+                trackId = trackId,
+                title = title,
+                artist = artist,
+                album = album,
+                genre = genre,
+                moodTag = moodTag,
+                bpm = bpm,
+                trackYear = year,
+                trackNumber = trackNumber,
+                customAlbumArtUri = customArtUri
+            )
+            _statusBanner.value = "Updated tags for \"$title\""
+        }
+    }
+
+    suspend fun copyCustomAlbumArt(trackId: Long, uri: Uri): String? =
+        repository.copyCustomAlbumArtToInternal(appContext, trackId, uri)
+
+    suspend fun aiCleanTrackTags(track: AudioTrack): Result<CleanedTrackTags> =
+        runCatching { moodScannerEngine.cleanTrackTagsWithAi(track) }
+
+    // --- Feature 4: 10-Band Parametric EQ & Headphone AutoEQ ---
+    fun setTenBandEqEnabled(enabled: Boolean) {
+        val curr = tenBandEqState.value
+        dspAudioProcessor.updateTenBandEq(enabled, curr.bandGainsDb)
+        viewModelScope.launch {
+            repository.setTenBandEq(enabled, curr.bandGainsDb, curr.activeAutoEqId)
+        }
+    }
+
+    fun setTenBandGain(bandIndex: Int, gainDb: Float) {
+        if (bandIndex !in 0..9) return
+        val curr = tenBandEqState.value
+        val updated = curr.bandGainsDb.toMutableList().apply {
+            while (size < 10) add(0f)
+            this[bandIndex] = gainDb.coerceIn(-12f, 12f)
+        }
+        dspAudioProcessor.updateTenBandEq(true, updated)
+        viewModelScope.launch {
+            repository.setTenBandEq(true, updated, null)
+        }
+    }
+
+    fun applyAutoEqProfile(profile: HeadphoneAutoEqProfile) {
+        dspAudioProcessor.updateTenBandEq(true, profile.tenBandGainsDb)
+        equalizerManager.setBassBoost(profile.bassBoostStrength)
+        equalizerManager.setVirtualizer(profile.virtualizerStrength)
+        persistCurrentEqState()
+        viewModelScope.launch {
+            repository.setTenBandEq(true, profile.tenBandGainsDb, profile.id)
+        }
+        _statusBanner.value = "Applied AutoEQ profile: ${profile.name}"
+    }
+
+    fun resetTenBandEqFlat() {
+        val flat = List(10) { 0f }
+        dspAudioProcessor.updateTenBandEq(tenBandEqState.value.isTenBandEnabled, flat)
+        viewModelScope.launch {
+            repository.setTenBandEq(tenBandEqState.value.isTenBandEnabled, flat, "studio_flat_ref")
+        }
+    }
+
+    // --- Feature 5: Trimmed Audio Clip Import ---
+    fun addTrimmedClipToLibrary(result: TrimmedClipResult, title: String, isRingtone: Boolean) {
+        viewModelScope.launch {
+            repository.addAiGeneratedTrack(
+                uriString = result.uriString,
+                title = title,
+                genre = if (isRingtone) "Ringtone" else "Trimmed Clip",
+                durationMs = result.durationMs,
+                formatLabel = "WAV",
+                mimeType = "audio/wav",
+                folderPath = if (isRingtone) "Ringtones" else "Muzik Clips"
+            )
+            _statusBanner.value = if (isRingtone) {
+                "Saved ringtone to ${result.displayLocation}"
+            } else {
+                "Saved trimmed clip to ${result.displayLocation}"
+            }
+        }
+    }
+
+    // --- Feature 7: Folder Whitelist/Blacklist, Min Duration & Duplicates ---
+    fun toggleFolderExcluded(folderPath: String) {
+        viewModelScope.launch { repository.toggleExcludedFolder(folderPath) }
+    }
+
+    fun setMinDurationFilterSec(seconds: Int) {
+        viewModelScope.launch { repository.setMinDurationFilterSec(seconds) }
+    }
+
+    fun removeDuplicateTracks(trackIds: List<Long>) {
+        if (trackIds.isEmpty()) return
+        viewModelScope.launch {
+            repository.deleteTracks(trackIds)
+            _statusBanner.value = "Cleaned ${trackIds.size} lower-quality duplicate ${if (trackIds.size == 1) "track" else "tracks"}"
+        }
+    }
+
+    // --- Feature 8: Smart Dynamic Playlists ---
+    fun saveSmartPlaylistRule(rule: SmartPlaylistRule) {
+        viewModelScope.launch {
+            repository.saveSmartPlaylistRule(rule)
+            _statusBanner.value = "Created Smart Playlist \"${rule.name}\""
+        }
+    }
+
+    fun deleteSmartPlaylistRule(ruleId: Long) {
+        viewModelScope.launch {
+            repository.deleteSmartPlaylistRule(ruleId)
+            _statusBanner.value = "Removed custom smart playlist"
+        }
+    }
+
+    // --- Feature 10: One-Tap Portable Backup & Restore ---
+    suspend fun getBackupPreview(): BackupRestoreSummary =
+        repository.getBackupStatsPreview(appContext)
+
+    suspend fun exportBackupToUri(uri: Uri): Result<BackupRestoreSummary> =
+        runCatching { repository.exportBackupToUri(appContext, uri) }
+
+    suspend fun importBackupFromUri(uri: Uri): Result<BackupRestoreSummary> =
+        runCatching { repository.importBackupFromUri(appContext, uri) }
 
     override fun onCleared() {
         flushListeningSession()

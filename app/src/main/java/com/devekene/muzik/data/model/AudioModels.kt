@@ -43,6 +43,106 @@ enum class VisualizerMode(val label: String) {
     VINYL_GROOVE("Vinyl Groove")
 }
 
+enum class MuzikMood(
+    val id: String,
+    val label: String,
+    val tagline: String,
+    val accentHex: Long,
+    val secondaryHex: Long,
+    val targetBpmRange: IntRange
+) {
+    HAPPY(
+        id = "happy",
+        label = "Happy",
+        tagline = "Bright, sunlit feel-good energy",
+        accentHex = 0xFFF59E0B,
+        secondaryHex = 0xFFFB7185,
+        targetBpmRange = 104..128
+    ),
+    SAD(
+        id = "sad",
+        label = "Sad",
+        tagline = "Reflective melodies for quiet hours",
+        accentHex = 0xFF3B82F6,
+        secondaryHex = 0xFF6366F1,
+        targetBpmRange = 64..92
+    ),
+    DANCE(
+        id = "dance",
+        label = "Dance",
+        tagline = "Four-on-the-floor club & party grooves",
+        accentHex = 0xFFEC4899,
+        secondaryHex = 0xFF8B5CF6,
+        targetBpmRange = 118..142
+    ),
+    BOUNCY(
+        id = "bouncy",
+        label = "Bouncy",
+        tagline = "Afrobeats, bounce & infectious rhythm",
+        accentHex = 0xFF10B981,
+        secondaryHex = 0xFF06B6D4,
+        targetBpmRange = 98..122
+    ),
+    ALONE(
+        id = "alone",
+        label = "Alone",
+        tagline = "Solitary headphones & introspective space",
+        accentHex = 0xFF475569,
+        secondaryHex = 0xFF64748B,
+        targetBpmRange = 68..96
+    ),
+    HEARTBREAK(
+        id = "heartbreak",
+        label = "Heartbreak",
+        tagline = "Raw emotional anthems & slow burns",
+        accentHex = 0xFFE11D48,
+        secondaryHex = 0xFF9F1239,
+        targetBpmRange = 66..95
+    ),
+    CHILL(
+        id = "chill",
+        label = "Chill",
+        tagline = "Laid-back lo-fi, acoustic & smooth soul",
+        accentHex = 0xFF14B8A6,
+        secondaryHex = 0xFF0EA5E9,
+        targetBpmRange = 75..102
+    ),
+    WORKOUT(
+        id = "workout",
+        label = "Hype",
+        tagline = "High-voltage adrenaline & gym power",
+        accentHex = 0xFFEA580C,
+        secondaryHex = 0xFFDC2626,
+        targetBpmRange = 124..165
+    ),
+    FOCUS(
+        id = "focus",
+        label = "Focus",
+        tagline = "Steady flow for deep work & study",
+        accentHex = 0xFF059669,
+        secondaryHex = 0xFF0D9488,
+        targetBpmRange = 80..112
+    ),
+    LATE_NIGHT(
+        id = "late_night",
+        label = "Late Night",
+        tagline = "Velvet midnight drives & moody synths",
+        accentHex = 0xFF7C3AED,
+        secondaryHex = 0xFF312E81,
+        targetBpmRange = 78..108
+    );
+
+    companion object {
+        fun fromTag(raw: String?): MuzikMood? {
+            if (raw.isNullOrBlank()) return null
+            val norm = raw.trim().lowercase().replace(" ", "_").replace("-", "_")
+            return entries.firstOrNull {
+                it.id == norm || it.label.lowercase() == raw.trim().lowercase() || it.name.lowercase() == norm
+            }
+        }
+    }
+}
+
 @Immutable
 data class StemMixState(
     val vocalsGain: Float = 1f,
@@ -138,6 +238,86 @@ data class ListeningStatsSummary(
 )
 
 @Immutable
+data class HeadphoneAutoEqProfile(
+    val id: String,
+    val name: String,
+    val brand: String,
+    val subtitle: String,
+    val matchKeywords: List<String>,
+    val tenBandGainsDb: List<Float>, // 31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k
+    val bassBoostStrength: Int,
+    val virtualizerStrength: Int
+)
+
+@Immutable
+data class TenBandEqState(
+    val isTenBandEnabled: Boolean = false,
+    val bandGainsDb: List<Float> = List(10) { 0f },
+    val activeAutoEqId: String? = null
+) {
+    companion object {
+        val FREQUENCIES_HZ = listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
+        val LABELS = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
+    }
+}
+
+@Immutable
+data class SmartPlaylistRule(
+    val id: Long = 0L,
+    val name: String,
+    val subtitle: String = "",
+    val moodFilter: String? = null,
+    val minBpm: Int = 0,
+    val maxBpm: Int = 0,
+    val losslessOnly: Boolean = false,
+    val favoritesOnly: Boolean = false,
+    val neverPlayedOnly: Boolean = false,
+    val minDurationSec: Int = 0,
+    val isBuiltIn: Boolean = false
+)
+
+@Immutable
+data class SmartPlaylistSummary(
+    val rule: SmartPlaylistRule,
+    val tracks: List<AudioTrack>
+)
+
+@Immutable
+data class FolderSummary(
+    val folderPath: String,
+    val trackCount: Int,
+    val isExcluded: Boolean
+)
+
+@Immutable
+data class DuplicateTrackGroup(
+    val key: String,
+    val displayTitle: String,
+    val bestTrack: AudioTrack,
+    val duplicateTracks: List<AudioTrack>
+)
+
+@Immutable
+data class MoodScanProgress(
+    val isScanning: Boolean = false,
+    val scannedCount: Int = 0,
+    val totalCount: Int = 0,
+    val statusMessage: String? = null
+)
+
+@Immutable
+data class StudioDraftProject(
+    val id: Long = 0L,
+    val title: String,
+    val style: String,
+    val bpm: Int,
+    val prompt: String,
+    val payloadJson: String,
+    val voiceFilePath: String? = null,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Immutable
 data class AudioTrack(
     val id: Long,
     val uriString: String,
@@ -158,8 +338,21 @@ data class AudioTrack(
     val playCount: Int,
     val dateAdded: Long,
     val resumePositionMs: Long = 0L,
-    val rememberPosition: Boolean = false
+    val rememberPosition: Boolean = false,
+    val moodTag: String = "",
+    val bpm: Int = 0,
+    val folderPath: String = "Local Music",
+    val fileSizeBytes: Long = 0L,
+    val customAlbumArtUri: String? = null,
+    val trackYear: Int = 0,
+    val trackNumber: Int = 0
 ) {
+    val effectiveAlbumArtUri: String?
+        get() = customAlbumArtUri?.takeIf { it.isNotBlank() } ?: albumArtUri
+
+    val resolvedMood: MuzikMood?
+        get() = MuzikMood.fromTag(moodTag)
+
     val qualitySummary: String
         get() = buildString {
             append(formatLabel)
@@ -172,6 +365,9 @@ data class AudioTrack(
                 append(" • $bitrateKbps kbps")
             } else if (isLossless) {
                 append(" • Lossless")
+            }
+            if (bpm > 0) {
+                append(" • $bpm BPM")
             }
         }
 }
@@ -248,18 +444,13 @@ data class EqualizerState(
     val presets: List<EqPreset> = emptyList()
 ) {
     companion object {
-        fun defaultFiveBands(levels: List<Int> = listOf(0, 0, 0, 0, 0)): List<EqBandUi> {
-            val freqs = listOf(60, 230, 910, 3600, 14000)
-            val labels = listOf("60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz")
-            return freqs.indices.map { i ->
-                EqBandUi(
-                    index = i,
-                    centerFreqHz = freqs[i],
-                    label = labels[i],
-                    levelMb = levels.getOrElse(i) { 0 }
-                )
-            }
-        }
+        fun defaultFiveBands(): List<EqBandUi> = listOf(
+            EqBandUi(0, 60, "60Hz", 0),
+            EqBandUi(1, 230, "230Hz", 0),
+            EqBandUi(2, 910, "910Hz", 0),
+            EqBandUi(3, 3600, "3.6kHz", 0),
+            EqBandUi(4, 14000, "14kHz", 0)
+        )
     }
 }
 
@@ -269,13 +460,13 @@ data class PlayerState(
     val queue: List<AudioTrack> = emptyList(),
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatModeState = RepeatModeState.OFF,
-    val crossfadeDurationMs: Int = 2000,
-    val gaplessPlayback: Boolean = true,
-    val isBuffering: Boolean = false,
     val playbackSpeed: Float = 1.0f,
-    val playbackPitch: Float = 1.0f
+    val playbackPitch: Float = 1.0f,
+    val crossfadeDurationMs: Int = 2000,
+    val gaplessPlayback: Boolean = true
 )

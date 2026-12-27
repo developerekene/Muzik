@@ -30,14 +30,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoGraph
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BluetoothConnected
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SettingsSuggest
@@ -76,6 +80,10 @@ fun RightSideMenuDrawer(
     onOpenBluetoothSync: () -> Unit,
     onOpenReplayStats: () -> Unit,
     onOpenListenTogether: () -> Unit,
+    onOpenMoods: () -> Unit = {},
+    onOpenPartyDj: () -> Unit = {},
+    onOpenLibraryHygiene: () -> Unit = {},
+    onOpenBackupRestore: () -> Unit = {},
     onScanDeviceAudio: () -> Unit,
     onImportAudioFiles: () -> Unit,
     onOpenAboutDeveloper: () -> Unit
@@ -277,6 +285,28 @@ fun RightSideMenuDrawer(
                             onOpenListenTogether()
                         }
                     )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    DrawerMenuItem(
+                        icon = Icons.Rounded.Mood,
+                        title = "Moods Hub",
+                        subtitle = "Scan local songs by mood & play random matches",
+                        testTag = "drawer_moods_button",
+                        onClick = {
+                            onDismiss()
+                            onOpenMoods()
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    DrawerMenuItem(
+                        icon = Icons.Rounded.Album,
+                        title = "Dual-Deck Party Auto-DJ",
+                        subtitle = "Live A/B crossfader, tempo sync & auto-mix",
+                        testTag = "drawer_party_dj_button",
+                        onClick = {
+                            onDismiss()
+                            onOpenPartyDj()
+                        }
+                    )
 
                     Spacer(modifier = Modifier.height(18.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -289,6 +319,28 @@ fun RightSideMenuDrawer(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
 
+                    DrawerMenuItem(
+                        icon = Icons.Rounded.CleaningServices,
+                        title = "Folders & Duplicate Cleaner",
+                        subtitle = "Hide short voice notes & clean duplicate tracks",
+                        testTag = "drawer_library_hygiene_button",
+                        onClick = {
+                            onDismiss()
+                            onOpenLibraryHygiene()
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    DrawerMenuItem(
+                        icon = Icons.Rounded.Backup,
+                        title = "Backup & Restore",
+                        subtitle = "Export or restore playlists, EQ, lyrics & moods",
+                        testTag = "drawer_backup_restore_button",
+                        onClick = {
+                            onDismiss()
+                            onOpenBackupRestore()
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
                     DrawerMenuItem(
                         icon = Icons.Rounded.Refresh,
                         title = "Scan Device Audio",

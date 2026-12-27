@@ -32,7 +32,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
@@ -603,20 +602,49 @@ class LocalSyncSessionManager(private val context: Context) {
     private suspend fun downloadHostTrack(fileUrl: String, trackId: String, formatLabel: String): File? =
         withContext(Dispatchers.IO) {
             runCatching {
+                val parsed = URL(fileUrl)
+                val host = parsed.host
+                val port = if (parsed.port > 0) parsed.port else 80
+                val path = parsed.file.ifBlank { "/current_track" }
                 val dir = File(context.cacheDir, "sync_tracks").apply { mkdirs() }
                 val ext = formatLabel.lowercase().replace(Regex("[^a-z0-9]"), "").ifBlank { "audio" }
                 val outFile = File(dir, "sync_${trackId.hashCode()}.$ext")
-                val conn = (URL(fileUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 5000
-                    readTimeout = 15000
-                }
-                conn.inputStream.use { input ->
+
+                // Use a direct LAN TCP socket so Android's usesCleartextTraffic="false"
+                // continues protecting internet traffic while local Wi-Fi sync works on API 28+.
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(host, port), 5_000)
+                    socket.soTimeout = 15_000
+                    val req = "GET $path HTTP/1.1\r\nHost: $host:$port\r\nConnection: close\r\n\r\n"
+                    socket.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
+                    socket.getOutputStream().flush()
+
+                    val input = socket.getInputStream().buffered(16 * 1024)
+                    val headerBuf = java.io.ByteArrayOutputStream()
+                    var prev3 = 0
+                    var prev2 = 0
+                    var prev1 = 0
+                    while (true) {
+                        val b = input.read()
+                        if (b == -1) break
+                        headerBuf.write(b)
+                        if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
+                            break
+                        }
+                        prev3 = prev2
+                        prev2 = prev1
+                        prev1 = b
+                        if (headerBuf.size() > 16 * 1024) break
+                    }
+                    val statusLine = headerBuf.toString(Charsets.US_ASCII.name()).lineSequence().firstOrNull().orEmpty()
+                    if (!statusLine.contains(" 200")) {
+                        throw java.io.IOException("Unexpected host HTTP response: $statusLine")
+                    }
                     FileOutputStream(outFile).use { output ->
                         input.copyTo(output, bufferSize = 16 * 1024)
                     }
                 }
-                conn.disconnect()
-                outFile
+                if (outFile.length() == 0L) null else outFile
             }.getOrElse {
                 Log.e(TAG, "Failed downloading shared host track", it)
                 null

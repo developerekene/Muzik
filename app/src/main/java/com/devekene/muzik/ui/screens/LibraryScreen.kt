@@ -19,7 +19,9 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
@@ -64,7 +66,11 @@ fun LibraryScreen(
     onShowTrackDetails: (AudioTrack) -> Unit,
     onOpenArtist: (CategoryGroup) -> Unit,
     onOpenAlbum: (CategoryGroup) -> Unit,
-    onOpenGenre: (CategoryGroup) -> Unit
+    onOpenGenre: (CategoryGroup) -> Unit,
+    onOpenMoods: () -> Unit = {},
+    onOpenLibraryHygiene: () -> Unit = {},
+    onEditTags: (AudioTrack) -> Unit = {},
+    onTrimTrack: (AudioTrack) -> Unit = {}
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         // Header + Utility Actions
@@ -75,7 +81,7 @@ fun LibraryScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text("Library", style = MaterialTheme.typography.headlineMedium)
                 Text(
                     "${allTracks.size} tracks • ${artists.size} artists • ${genres.size} genres",
@@ -84,6 +90,12 @@ fun LibraryScreen(
                 )
             }
             Row {
+                IconButton(onClick = onOpenMoods, modifier = Modifier.testTag("library_moods_button")) {
+                    Icon(Icons.Rounded.Mood, contentDescription = "Open Moods")
+                }
+                IconButton(onClick = onOpenLibraryHygiene, modifier = Modifier.testTag("library_hygiene_button")) {
+                    Icon(Icons.Rounded.CleaningServices, contentDescription = "Folders and duplicates")
+                }
                 IconButton(onClick = onScanDeviceAudio, modifier = Modifier.testTag("library_scan_button")) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Scan local audio")
                 }
@@ -123,7 +135,9 @@ fun LibraryScreen(
                     onToggleFavorite = onToggleFavorite,
                     onAddToQueue = onAddToQueue,
                     onAddToPlaylist = onAddToPlaylist,
-                    onShowTrackDetails = onShowTrackDetails
+                    onShowTrackDetails = onShowTrackDetails,
+                    onEditTags = onEditTags,
+                    onTrimTrack = onTrimTrack
                 )
             }
             LibraryTab.HIFI -> {
@@ -138,7 +152,9 @@ fun LibraryScreen(
                     onToggleFavorite = onToggleFavorite,
                     onAddToQueue = onAddToQueue,
                     onAddToPlaylist = onAddToPlaylist,
-                    onShowTrackDetails = onShowTrackDetails
+                    onShowTrackDetails = onShowTrackDetails,
+                    onEditTags = onEditTags,
+                    onTrimTrack = onTrimTrack
                 )
             }
             LibraryTab.ARTISTS -> {
@@ -181,7 +197,9 @@ private fun TrackListContent(
     onToggleFavorite: (AudioTrack) -> Unit,
     onAddToQueue: (AudioTrack) -> Unit,
     onAddToPlaylist: (AudioTrack) -> Unit,
-    onShowTrackDetails: (AudioTrack) -> Unit
+    onShowTrackDetails: (AudioTrack) -> Unit,
+    onEditTags: (AudioTrack) -> Unit,
+    onTrimTrack: (AudioTrack) -> Unit
 ) {
     if (tracks.isEmpty()) {
         Column(
@@ -236,7 +254,9 @@ private fun TrackListContent(
                 onToggleFavorite = { onToggleFavorite(track) },
                 onAddToQueue = { onAddToQueue(track) },
                 onAddToPlaylist = { onAddToPlaylist(track) },
-                onShowDetails = { onShowTrackDetails(track) }
+                onShowDetails = { onShowTrackDetails(track) },
+                onEditTags = { onEditTags(track) },
+                onTrimTrack = { onTrimTrack(track) }
             )
         }
     }

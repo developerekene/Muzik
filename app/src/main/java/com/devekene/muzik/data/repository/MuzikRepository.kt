@@ -1,11 +1,14 @@
 package com.devekene.muzik.data.repository
 
+import android.content.Context
 import android.net.Uri
+import com.devekene.muzik.ai.MoodScannerEngine
 import com.devekene.muzik.data.local.EqPresetEntity
 import com.devekene.muzik.data.local.ListeningSessionEntity
 import com.devekene.muzik.data.local.MuzikDao
 import com.devekene.muzik.data.local.PlaylistEntity
 import com.devekene.muzik.data.local.SettingsDataStore
+import com.devekene.muzik.data.local.StudioDraftProjectEntity
 import com.devekene.muzik.data.local.TrackBookmarkEntity
 import com.devekene.muzik.data.local.TrackEntity
 import com.devekene.muzik.data.local.TrackLyricsEntity
@@ -18,14 +21,21 @@ import com.devekene.muzik.data.model.EqPreset
 import com.devekene.muzik.data.model.ListeningStatsSummary
 import com.devekene.muzik.data.model.MasteringProfile
 import com.devekene.muzik.data.model.PlaylistSummary
+import com.devekene.muzik.data.model.SmartPlaylistRule
+import com.devekene.muzik.data.model.SmartPlaylistSummary
 import com.devekene.muzik.data.model.StatBucket
+import com.devekene.muzik.data.model.StudioDraftProject
 import com.devekene.muzik.data.model.ThemeMode
 import com.devekene.muzik.data.model.TrackBookmark
 import com.devekene.muzik.data.model.VisualizerMode
 import com.devekene.muzik.data.scanner.LocalAudioScanner
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -36,22 +46,45 @@ class MuzikRepository(
     private val scanner: LocalAudioScanner,
     private val settingsStore: SettingsDataStore
 ) {
-    val allTracks: Flow<List<AudioTrack>> = dao.observeAllTracks()
+    val userPreferences: Flow<UserAudioPreferences> = settingsStore.preferencesFlow
+
+    val rawAllTracks: Flow<List<AudioTrack>> = dao.observeAllTracks()
         .map { list -> list.map { it.toDomain() } }
 
-    val recentlyPlayed: Flow<List<AudioTrack>> = dao.observeRecentlyPlayed()
-        .map { list -> list.map { it.toDomain() } }
+    val allTracks: Flow<List<AudioTrack>> = combine(rawAllTracks, userPreferences) { tracks, prefs ->
+        val minMs = prefs.minDurationFilterSec * 1000L
+        val excluded = prefs.excludedFolders
+        tracks.filter { t ->
+            t.durationMs >= minMs && t.folderPath !in excluded
+        }
+    }
 
-    val favoriteTracks: Flow<List<AudioTrack>> = dao.observeFavoriteTracks()
-        .map { list -> list.map { it.toDomain() } }
+    val recentlyPlayed: Flow<List<AudioTrack>> = combine(
+        dao.observeRecentlyPlayed().map { list -> list.map { it.toDomain() } },
+        userPreferences
+    ) { tracks, prefs ->
+        val minMs = prefs.minDurationFilterSec * 1000L
+        tracks.filter { it.durationMs >= minMs && it.folderPath !in prefs.excludedFolders }
+    }
 
-    val losslessTracks: Flow<List<AudioTrack>> = dao.observeLosslessTracks()
-        .map { list -> list.map { it.toDomain() } }
+    val favoriteTracks: Flow<List<AudioTrack>> = combine(
+        dao.observeFavoriteTracks().map { list -> list.map { it.toDomain() } },
+        userPreferences
+    ) { tracks, prefs ->
+        val minMs = prefs.minDurationFilterSec * 1000L
+        tracks.filter { it.durationMs >= minMs && it.folderPath !in prefs.excludedFolders }
+    }
+
+    val losslessTracks: Flow<List<AudioTrack>> = combine(
+        dao.observeLosslessTracks().map { list -> list.map { it.toDomain() } },
+        userPreferences
+    ) { tracks, prefs ->
+        val minMs = prefs.minDurationFilterSec * 1000L
+        tracks.filter { it.durationMs >= minMs && it.folderPath !in prefs.excludedFolders }
+    }
 
     val eqPresets: Flow<List<EqPreset>> = dao.observeEqPresets()
         .map { list -> list.map { it.toDomain() } }
-
-    val userPreferences: Flow<UserAudioPreferences> = settingsStore.preferencesFlow
 
     val bluetoothProfiles: Flow<List<BluetoothDeviceProfile>> = dao.observeBluetoothProfiles()
         .map { list -> list.map { it.toDomain() } }
@@ -59,12 +92,22 @@ class MuzikRepository(
     val listeningStats: Flow<ListeningStatsSummary> = dao.observeAllListeningSessions()
         .map { sessions -> computeListeningStats(sessions) }
 
+    val customSmartRules: Flow<List<SmartPlaylistRule>> = dao.observeSmartPlaylistRules()
+        .map { list -> list.map { it.toDomain() } }
+
+    val smartPlaylists: Flow<List<SmartPlaylistSummary>> = combine(customSmartRules, allTracks) { rules, tracks ->
+        SmartPlaylistEngine.buildSmartSummaries(rules, tracks)
+    }
+
+    val studioDrafts: Flow<List<StudioDraftProject>> = dao.observeStudioDrafts()
+        .map { list -> list.map { it.toDomain() } }
+
     val playlists: Flow<List<PlaylistSummary>> = combine(
         dao.observePlaylists(),
         dao.observeAllPlaylistCrossRefs(),
         dao.observeAllTracks()
     ) { playlistEntities, crossRefs, tracks ->
-        val trackArtById = tracks.associate { it.id to it.albumArtUri }
+        val trackArtById = tracks.associate { it.id to (it.customAlbumArtUri ?: it.albumArtUri) }
         playlistEntities.map { pl ->
             val refsForPlaylist = crossRefs.filter { it.playlistId == pl.id }.sortedBy { it.position }
             val coverArt = refsForPlaylist.firstNotNullOfOrNull { trackArtById[it.trackId] }
@@ -99,7 +142,16 @@ class MuzikRepository(
                     lastPlayedAt = prev.lastPlayedAt,
                     playCount = prev.playCount,
                     resumePositionMs = prev.resumePositionMs,
-                    rememberPosition = prev.rememberPosition
+                    rememberPosition = prev.rememberPosition,
+                    moodTag = prev.moodTag.ifBlank { fresh.moodTag },
+                    bpm = if (prev.bpm > 0) prev.bpm else fresh.bpm,
+                    customAlbumArtUri = prev.customAlbumArtUri,
+                    title = prev.title.ifBlank { fresh.title },
+                    artist = prev.artist.ifBlank { fresh.artist },
+                    album = prev.album.ifBlank { fresh.album },
+                    genre = prev.genre.ifBlank { fresh.genre },
+                    trackYear = if (prev.trackYear > 0) prev.trackYear else fresh.trackYear,
+                    trackNumber = if (prev.trackNumber > 0) prev.trackNumber else fresh.trackNumber
                 )
             } else {
                 fresh.copy(rememberPosition = fresh.durationMs >= 10 * 60 * 1000L)
@@ -122,7 +174,10 @@ class MuzikRepository(
                     lastPlayedAt = prev.lastPlayedAt,
                     playCount = prev.playCount,
                     resumePositionMs = prev.resumePositionMs,
-                    rememberPosition = prev.rememberPosition
+                    rememberPosition = prev.rememberPosition,
+                    moodTag = prev.moodTag.ifBlank { entity.moodTag },
+                    bpm = if (prev.bpm > 0) prev.bpm else entity.bpm,
+                    customAlbumArtUri = prev.customAlbumArtUri
                 )
             } else {
                 entity.copy(rememberPosition = entity.durationMs >= 10 * 60 * 1000L)
@@ -141,17 +196,29 @@ class MuzikRepository(
         durationMs: Long,
         formatLabel: String = "WAV",
         mimeType: String = "audio/wav",
-        lrcLyrics: String? = null
+        lrcLyrics: String? = null,
+        bpm: Int = 110,
+        folderPath: String = "Muzik Creations"
     ): AudioTrack {
         val id = -(kotlin.math.abs(uriString.hashCode().toLong()) + 10_000L)
         val isLossless = formatLabel.equals("WAV", ignoreCase = true) || formatLabel.equals("FLAC", ignoreCase = true)
+        val cleanTitle = title.trim().ifBlank { "Generated Music Track" }
+        val cleanGenre = genre.trim().ifBlank { "Original" }
+        val mood = MoodScannerEngine.classifyDeterministic(
+            trackId = id,
+            title = cleanTitle,
+            artist = "Muzik Studio",
+            album = "Generate Music Creations",
+            genre = cleanGenre,
+            durationMs = durationMs
+        )
         val entity = TrackEntity(
             id = id,
             uriString = uriString,
-            title = title.trim().ifBlank { "Generated Music Track" },
+            title = cleanTitle,
             artist = "Muzik Studio",
             album = "Generate Music Creations",
-            genre = genre.trim().ifBlank { "Original" },
+            genre = cleanGenre,
             durationMs = durationMs.coerceAtLeast(1000L),
             albumArtUri = null,
             mimeType = mimeType,
@@ -160,7 +227,10 @@ class MuzikRepository(
             bitrateKbps = if (isLossless) 705 else 192,
             isLossless = isLossless,
             isOfflineAvailable = true,
-            dateAdded = System.currentTimeMillis()
+            dateAdded = System.currentTimeMillis(),
+            moodTag = mood.mood.id,
+            bpm = if (bpm > 0) bpm else mood.bpm,
+            folderPath = folderPath
         )
         dao.upsertTrack(entity)
         if (!lrcLyrics.isNullOrBlank()) {
@@ -168,6 +238,48 @@ class MuzikRepository(
         }
         return entity.toDomain()
     }
+
+    suspend fun updateTrackMoodAndBpm(trackId: Long, moodTag: String, bpm: Int) {
+        dao.updateTrackMoodAndBpm(trackId, moodTag, bpm.coerceIn(0, 220))
+    }
+
+    suspend fun updateTrackMetadata(
+        trackId: Long,
+        title: String,
+        artist: String,
+        album: String,
+        genre: String,
+        moodTag: String,
+        bpm: Int,
+        trackYear: Int,
+        trackNumber: Int,
+        customAlbumArtUri: String?
+    ) {
+        dao.updateTrackMetadata(
+            trackId = trackId,
+            title = title.trim().ifBlank { "Untitled Track" },
+            artist = artist.trim().ifBlank { "Unknown Artist" },
+            album = album.trim().ifBlank { "Singles & Local" },
+            genre = genre.trim().ifBlank { "General" },
+            moodTag = moodTag.trim(),
+            bpm = bpm.coerceIn(0, 220),
+            trackYear = trackYear.coerceIn(0, 2100),
+            trackNumber = trackNumber.coerceIn(0, 999),
+            customAlbumArtUri = customAlbumArtUri?.takeIf { it.isNotBlank() }
+        )
+    }
+
+    suspend fun copyCustomAlbumArtToInternal(context: Context, trackId: Long, sourceUri: Uri): String? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val artDir = File(context.filesDir, "custom_art").apply { mkdirs() }
+                val dest = File(artDir, "track_${trackId}_${System.currentTimeMillis()}.jpg")
+                context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                } ?: return@withContext null
+                Uri.fromFile(dest).toString()
+            }.getOrNull()
+        }
 
     suspend fun toggleFavorite(trackId: Long, newFavorite: Boolean) {
         dao.setFavorite(trackId, newFavorite)
@@ -188,6 +300,10 @@ class MuzikRepository(
 
     suspend fun deleteTrack(trackId: Long) {
         dao.deleteTrack(trackId)
+    }
+
+    suspend fun deleteTracks(trackIds: List<Long>) {
+        trackIds.forEach { dao.deleteTrack(it) }
     }
 
     suspend fun createPlaylist(name: String, description: String = ""): Long {
@@ -214,6 +330,41 @@ class MuzikRepository(
 
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long) {
         dao.removeTrackFromPlaylist(playlistId, trackId)
+    }
+
+    suspend fun saveSmartPlaylistRule(rule: SmartPlaylistRule): Long {
+        return dao.insertSmartPlaylistRule(rule.toEntity())
+    }
+
+    suspend fun deleteSmartPlaylistRule(ruleId: Long) {
+        dao.deleteSmartPlaylistRule(ruleId)
+    }
+
+    suspend fun saveStudioDraft(
+        id: Long = 0L,
+        title: String,
+        style: String,
+        bpm: Int,
+        prompt: String,
+        payloadJson: String,
+        voiceFilePath: String? = null
+    ): Long {
+        return dao.upsertStudioDraft(
+            StudioDraftProjectEntity(
+                id = id,
+                title = title.trim().ifBlank { "Untitled Draft" },
+                style = style,
+                bpm = bpm,
+                prompt = prompt,
+                payloadJson = payloadJson,
+                voiceFilePath = voiceFilePath,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun deleteStudioDraft(draftId: Long) {
+        dao.deleteStudioDraft(draftId)
     }
 
     suspend fun saveCustomEqPreset(
@@ -289,6 +440,20 @@ class MuzikRepository(
         )
     }
 
+    // Backup & Restore
+    suspend fun exportBackupToUri(context: Context, uri: Uri): BackupRestoreSummary {
+        return MuzikBackupManager(context, dao, settingsStore).exportToUri(uri)
+    }
+
+    suspend fun importBackupFromUri(context: Context, uri: Uri): BackupRestoreSummary {
+        return MuzikBackupManager(context, dao, settingsStore).importFromUri(uri)
+    }
+
+    suspend fun getBackupStatsPreview(context: Context): BackupRestoreSummary {
+        return MuzikBackupManager(context, dao, settingsStore).buildBackupJson().second
+    }
+
+    // Preferences
     suspend fun setThemeMode(mode: ThemeMode) = settingsStore.setThemeMode(mode)
     suspend fun setUseDynamicColor(enabled: Boolean) = settingsStore.setUseDynamicColor(enabled)
 
@@ -299,6 +464,17 @@ class MuzikRepository(
         bassBoost: Int,
         virtualizer: Int
     ) = settingsStore.setEqSettings(enabled, presetName, bandLevelsMb, bassBoost, virtualizer)
+
+    suspend fun setTenBandEq(enabled: Boolean, bandGainsDb: List<Float>, activeAutoEqId: String?) =
+        settingsStore.setTenBandEq(enabled, bandGainsDb, activeAutoEqId)
+
+    suspend fun setMinDurationFilterSec(seconds: Int) = settingsStore.setMinDurationFilterSec(seconds)
+
+    suspend fun toggleExcludedFolder(folderPath: String) {
+        val current = userPreferences.first().excludedFolders
+        val updated = if (folderPath in current) current - folderPath else current + folderPath
+        settingsStore.setExcludedFolders(updated)
+    }
 
     suspend fun setCrossfadeDurationMs(durationMs: Int) = settingsStore.setCrossfadeDurationMs(durationMs)
     suspend fun setGaplessPlayback(enabled: Boolean) = settingsStore.setGaplessPlayback(enabled)

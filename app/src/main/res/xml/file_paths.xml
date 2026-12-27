@@ -3,6 +3,12 @@
     <files-path
         name="ai_studio_tracks"
         path="ai_studio/" />
+    <files-path
+        name="custom_art"
+        path="custom_art/" />
+    <files-path
+        name="trimmed_clips"
+        path="trimmed_clips/" />
     <cache-path
         name="ai_studio_cache"
         path="." />

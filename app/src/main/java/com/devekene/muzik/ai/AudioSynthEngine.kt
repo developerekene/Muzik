@@ -245,7 +245,9 @@ class AudioSynthEngine {
     fun synthesizeStemTracks(
         blueprint: AiSongBlueprint,
         selectedPads: Set<StudioSoundPad>,
-        voicePcm22k: ShortArray?
+        voicePcm22k: ShortArray?,
+        sampledLoopPcm22k: ShortArray? = null,
+        chordSteps: List<Int>? = null
     ): StudioStemTracks {
         val activePads = selectedPads.ifEmpty {
             setOf(StudioSoundPad.WARM_RHODES, StudioSoundPad.LOFI_KIT)
@@ -258,6 +260,7 @@ class AudioSynthEngine {
         val totalSteps = totalBeats * 4
         val baseInstrumentalSamples = (totalSteps * stepDurationSec * STUDIO_MIX_SAMPLE_RATE).toInt()
         val upsampledVoice = voicePcm22k?.let { upsample22kTo44k(it) }
+        val upsampledLoop = sampledLoopPcm22k?.takeIf { it.isNotEmpty() }?.let { upsample22kTo44k(it) }
         val totalSamples = maxOf(baseInstrumentalSamples, upsampledVoice?.size ?: 0)
 
         val voiceBuf = DoubleArray(totalSamples)
@@ -379,6 +382,29 @@ class AudioSynthEngine {
                         0.12 * sin(2 * PI * f * 3.0 * t) * exp(-t * 10.0)
                     chordsBuf[stepStart + i] += tone * attack * decay * 0.22
                 }
+            }
+            // Optional 16-step interactive chord stab triggers
+            if (useChords && chordSteps != null && chordSteps.size == 16 && chordSteps[patternIdx] == 1) {
+                val stabLen = minOf((samplesPerStep * 1.4).toInt(), totalSamples - stepStart)
+                val rootMidi = chords[chordIdx]
+                val f1 = midiToFrequencyHz(rootMidi + 12)
+                val f2 = midiToFrequencyHz(rootMidi + 19)
+                for (i in 0 until stabLen) {
+                    val t = i.toDouble() / STUDIO_MIX_SAMPLE_RATE
+                    val env = (1.0 - exp(-t * 110.0)) * exp(-t * 6.5)
+                    chordsBuf[stepStart + i] += (sin(2 * PI * f1 * t) + 0.65 * sin(2 * PI * f2 * t)) * env * 0.14
+                }
+            }
+        }
+
+        // 2b. Optional Sampled Audio Loop Layer (from Audio Trimmer)
+        if (upsampledLoop != null && upsampledLoop.isNotEmpty()) {
+            val peak = upsampledLoop.maxOfOrNull { abs(it.toInt()) }?.coerceAtLeast(1) ?: 1
+            val norm = (0.38 * Short.MAX_VALUE / peak.toDouble()).coerceAtMost(1.8)
+            val loopLen = upsampledLoop.size
+            for (i in 0 until totalSamples) {
+                val sample = (upsampledLoop[i % loopLen].toDouble() / Short.MAX_VALUE) * norm
+                chordsBuf[i] += sample
             }
         }
 
@@ -514,9 +540,17 @@ class AudioSynthEngine {
         selectedPads: Set<StudioSoundPad>,
         voicePcm22k: ShortArray?,
         outputFile: File,
-        mixSettings: StudioMixSettings = StudioMixSettings()
+        mixSettings: StudioMixSettings = StudioMixSettings(),
+        sampledLoopPcm22k: ShortArray? = null,
+        chordSteps: List<Int>? = null
     ): Pair<StudioStemTracks, Long> = withContext(Dispatchers.IO) {
-        val stems = synthesizeStemTracks(blueprint, selectedPads, voicePcm22k)
+        val stems = synthesizeStemTracks(
+            blueprint = blueprint,
+            selectedPads = selectedPads,
+            voicePcm22k = voicePcm22k,
+            sampledLoopPcm22k = sampledLoopPcm22k,
+            chordSteps = chordSteps
+        )
         val pcm16 = renderStemsToPcm16(stems, mixSettings)
         val durationMs = writePcm16ToWav(pcm16, outputFile)
         stems to durationMs

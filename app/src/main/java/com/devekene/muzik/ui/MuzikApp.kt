@@ -68,9 +68,11 @@ import androidx.navigation.toRoute
 import com.devekene.muzik.R
 import com.devekene.muzik.data.model.AudioTrack
 import com.devekene.muzik.data.model.PlaylistSummary
+import com.devekene.muzik.data.model.SmartPlaylistSummary
 import com.devekene.muzik.ui.components.AddToPlaylistBottomSheet
 import com.devekene.muzik.ui.components.BluetoothSyncBottomSheet
 import com.devekene.muzik.ui.components.CreatePlaylistDialog
+import com.devekene.muzik.ui.components.CreateSmartPlaylistDialog
 import com.devekene.muzik.ui.components.LyricsEditorDialog
 import com.devekene.muzik.ui.components.MiniPlayerBar
 import com.devekene.muzik.ui.components.QueueBottomSheet
@@ -78,27 +80,39 @@ import com.devekene.muzik.ui.components.RightSideMenuDrawer
 import com.devekene.muzik.ui.components.SleepTimerAndBookmarksSheet
 import com.devekene.muzik.ui.components.SmartDjBottomSheet
 import com.devekene.muzik.ui.components.StemMixerBottomSheet
+import com.devekene.muzik.ui.components.TagEditorDialog
 import com.devekene.muzik.ui.components.TrackDetailsBottomSheet
 import com.devekene.muzik.ui.navigation.AboutDeveloperRoute
 import com.devekene.muzik.ui.navigation.AiStudioRoute
+import com.devekene.muzik.ui.navigation.AudioTrimmerRoute
+import com.devekene.muzik.ui.navigation.BackupRestoreRoute
 import com.devekene.muzik.ui.navigation.CollectionDetailRoute
 import com.devekene.muzik.ui.navigation.HomeRoute
+import com.devekene.muzik.ui.navigation.LibraryHygieneRoute
 import com.devekene.muzik.ui.navigation.LibraryRoute
 import com.devekene.muzik.ui.navigation.ListenTogetherRoute
 import com.devekene.muzik.ui.navigation.ListeningStatsRoute
+import com.devekene.muzik.ui.navigation.MoodsRoute
+import com.devekene.muzik.ui.navigation.PartyDjRoute
 import com.devekene.muzik.ui.navigation.PlaylistsRoute
 import com.devekene.muzik.ui.navigation.StudioRoute
 import com.devekene.muzik.ui.screens.AboutDeveloperScreen
 import com.devekene.muzik.ui.screens.AiStudioScreen
+import com.devekene.muzik.ui.screens.AudioTrimmerScreen
+import com.devekene.muzik.ui.screens.BackupRestoreScreen
 import com.devekene.muzik.ui.screens.CollectionDetailScreen
 import com.devekene.muzik.ui.screens.HomeScreen
+import com.devekene.muzik.ui.screens.LibraryHygieneScreen
 import com.devekene.muzik.ui.screens.LibraryScreen
 import com.devekene.muzik.ui.screens.ListenTogetherScreen
 import com.devekene.muzik.ui.screens.ListeningStatsScreen
+import com.devekene.muzik.ui.screens.MoodsScreen
 import com.devekene.muzik.ui.screens.NowPlayingScreen
+import com.devekene.muzik.ui.screens.PartyDjScreen
 import com.devekene.muzik.ui.screens.PlaylistsScreen
 import com.devekene.muzik.ui.screens.StudioScreen
 import com.devekene.muzik.ui.theme.MuzikTheme
+import com.devekene.muzik.ui.viewmodel.AiStudioViewModel
 import com.devekene.muzik.ui.viewmodel.MuzikViewModel
 
 private data class TopLevelDestination(
@@ -141,7 +155,12 @@ private val TOP_DESTINATIONS = listOf(
 )
 
 @Composable
-fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
+fun MuzikApp(
+    widgetDestination: String? = null,
+    onConsumeWidgetDestination: () -> Unit = {},
+    viewModel: MuzikViewModel = viewModel(),
+    aiStudioViewModel: AiStudioViewModel = viewModel()
+) {
     val context = LocalContext.current
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
@@ -149,6 +168,11 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
     val favoriteTracks by viewModel.favoriteTracks.collectAsStateWithLifecycle()
     val losslessTracks by viewModel.losslessTracks.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val smartPlaylists by viewModel.smartPlaylists.collectAsStateWithLifecycle()
+    val folderSummaries by viewModel.folderSummaries.collectAsStateWithLifecycle()
+    val duplicateGroups by viewModel.duplicateGroups.collectAsStateWithLifecycle()
+    val tenBandEqState by viewModel.tenBandEqState.collectAsStateWithLifecycle()
+    val moodScanProgress by viewModel.moodScanProgress.collectAsStateWithLifecycle()
     val bluetoothProfiles by viewModel.bluetoothProfiles.collectAsStateWithLifecycle()
     val listeningStats by viewModel.listeningStats.collectAsStateWithLifecycle()
     val artists by viewModel.artists.collectAsStateWithLifecycle()
@@ -241,8 +265,10 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
     var isNowPlayingOpen by remember { mutableStateOf(false) }
     var showBluetoothSheet by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var showCreateSmartRuleDialog by remember { mutableStateOf(false) }
     var trackPendingPlaylistAdd by remember { mutableStateOf<AudioTrack?>(null) }
     var trackPendingDetails by remember { mutableStateOf<AudioTrack?>(null) }
+    var trackPendingTagEdit by remember { mutableStateOf<AudioTrack?>(null) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showStemMixerSheet by remember { mutableStateOf(false) }
     var showSleepBookmarksSheet by remember { mutableStateOf(false) }
@@ -296,6 +322,37 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                 filterType = filterType
             )
         )
+    }
+
+    fun openSmartRuleDetail(summary: SmartPlaylistSummary) {
+        navController.navigate(
+            CollectionDetailRoute(
+                title = summary.rule.name,
+                subtitle = "Smart Dynamic Playlist",
+                filterType = "SMART_RULE",
+                filterKey = summary.rule.id.toString()
+            )
+        )
+    }
+
+    LaunchedEffect(widgetDestination) {
+        when (widgetDestination) {
+            "moods" -> {
+                isNowPlayingOpen = false
+                navController.navigate(MoodsRoute) { launchSingleTop = true }
+                onConsumeWidgetDestination()
+            }
+            "smart_dj" -> {
+                isNowPlayingOpen = false
+                showSmartDjSheet = true
+                onConsumeWidgetDestination()
+            }
+            "generate_music" -> {
+                isNowPlayingOpen = false
+                navigateTopLevel(AiStudioRoute)
+                onConsumeWidgetDestination()
+            }
+        }
     }
 
     MuzikTheme(
@@ -420,6 +477,20 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                                         onOpenListenTogether = {
                                             navController.navigate(ListenTogetherRoute) { launchSingleTop = true }
                                         },
+                                        onOpenMoods = {
+                                            navController.navigate(MoodsRoute) { launchSingleTop = true }
+                                        },
+                                        onPlayRandomMood = viewModel::playRandomTrackForMood,
+                                        onOpenPartyDj = {
+                                            navController.navigate(PartyDjRoute) { launchSingleTop = true }
+                                        },
+                                        onOpenLibraryHygiene = {
+                                            navController.navigate(LibraryHygieneRoute) { launchSingleTop = true }
+                                        },
+                                        onEditTags = { trackPendingTagEdit = it },
+                                        onTrimTrack = { track ->
+                                            navController.navigate(AudioTrimmerRoute(track.id)) { launchSingleTop = true }
+                                        },
                                         onPlayTrack = { track, queue -> viewModel.playTrack(track, queue) },
                                         onShuffleAll = { viewModel.playQueue(allTracks, 0, shuffle = true) },
                                         onToggleFavorite = viewModel::toggleFavorite,
@@ -500,6 +571,16 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                                                     filterKey = group.name
                                                 )
                                             )
+                                        },
+                                        onOpenMoods = {
+                                            navController.navigate(MoodsRoute) { launchSingleTop = true }
+                                        },
+                                        onOpenLibraryHygiene = {
+                                            navController.navigate(LibraryHygieneRoute) { launchSingleTop = true }
+                                        },
+                                        onEditTags = { trackPendingTagEdit = it },
+                                        onTrimTrack = { track ->
+                                            navController.navigate(AudioTrimmerRoute(track.id)) { launchSingleTop = true }
                                         }
                                     )
                                 }
@@ -507,12 +588,16 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                                 composable<PlaylistsRoute> {
                                     PlaylistsScreen(
                                         playlists = playlists,
+                                        smartPlaylists = smartPlaylists,
                                         favoritesCount = favoriteTracks.size,
                                         losslessCount = losslessTracks.size,
                                         offlineCount = allTracks.count { it.isOfflineAvailable },
                                         recentCount = recentlyPlayed.size,
                                         bottomContentPadding = listBottomPadding,
                                         onCreatePlaylist = { showCreatePlaylistDialog = true },
+                                        onCreateSmartRule = { showCreateSmartRuleDialog = true },
+                                        onDeleteSmartRule = viewModel::deleteSmartPlaylistRule,
+                                        onOpenSmartRule = ::openSmartRuleDetail,
                                         onOpenSmartDj = { showSmartDjSheet = true },
                                         onDeletePlaylist = viewModel::deletePlaylist,
                                         onOpenPlaylist = ::openPlaylistDetail,
@@ -526,7 +611,8 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                                         onPlayTrackInPlayer = { track ->
                                             viewModel.playTrack(track, listOf(track) + allTracks.filter { it.id != track.id })
                                         },
-                                        onStatusMessage = viewModel::showStatusMessage
+                                        onStatusMessage = viewModel::showStatusMessage,
+                                        aiStudioViewModel = aiStudioViewModel
                                     )
                                 }
 
@@ -556,7 +642,82 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                                         onToggleDynamicColor = viewModel::setUseDynamicColor,
                                         onScanAudio = { triggerAudioScanOrPermission() },
                                         onImportAudio = { importFilesLauncher.launch(arrayOf("audio/*")) },
+                                        tenBandEqState = tenBandEqState,
+                                        onToggleTenBandEq = viewModel::setTenBandEqEnabled,
+                                        onChangeTenBandGain = viewModel::setTenBandGain,
+                                        onApplyAutoEqProfile = viewModel::applyAutoEqProfile,
+                                        onResetTenBandFlat = viewModel::resetTenBandEqFlat,
                                         onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<MoodsRoute> {
+                                    MoodsScreen(
+                                        allTracks = allTracks,
+                                        currentTrackId = playerState.currentTrack?.id,
+                                        isPlaying = playerState.isPlaying,
+                                        scanProgress = moodScanProgress,
+                                        onBack = { navController.popBackStack() },
+                                        onPlayRandomForMood = viewModel::playRandomTrackForMood,
+                                        onPlayTrackInMood = { track, queue -> viewModel.playTrack(track, queue) },
+                                        onScanLocalMoods = viewModel::scanAllLocalMoods,
+                                        onRefineMoodsWithAi = viewModel::refineMoodsWithAi,
+                                        onReassignTrackMood = viewModel::reassignTrackMood,
+                                        onToggleFavorite = viewModel::toggleFavorite,
+                                        onOpenTrackMenu = { trackPendingDetails = it },
+                                        bottomPadding = listBottomPadding
+                                    )
+                                }
+
+                                composable<LibraryHygieneRoute> {
+                                    LibraryHygieneScreen(
+                                        folders = folderSummaries,
+                                        minDurationFilterSec = preferences.minDurationFilterSec,
+                                        duplicateGroups = duplicateGroups,
+                                        onBack = { navController.popBackStack() },
+                                        onToggleFolderExcluded = viewModel::toggleFolderExcluded,
+                                        onSelectMinDuration = viewModel::setMinDurationFilterSec,
+                                        onRemoveDuplicateTracks = viewModel::removeDuplicateTracks,
+                                        bottomPadding = listBottomPadding
+                                    )
+                                }
+
+                                composable<PartyDjRoute> {
+                                    PartyDjScreen(
+                                        allTracks = allTracks,
+                                        onPauseMainPlayer = viewModel::pausePlayback,
+                                        onBack = { navController.popBackStack() },
+                                        bottomPadding = listBottomPadding
+                                    )
+                                }
+
+                                composable<BackupRestoreRoute> {
+                                    BackupRestoreScreen(
+                                        onLoadPreview = viewModel::getBackupPreview,
+                                        onExportToUri = viewModel::exportBackupToUri,
+                                        onImportFromUri = viewModel::importBackupFromUri,
+                                        onBack = { navController.popBackStack() },
+                                        bottomPadding = listBottomPadding
+                                    )
+                                }
+
+                                composable<AudioTrimmerRoute> { entry ->
+                                    val route = entry.toRoute<AudioTrimmerRoute>()
+                                    val targetTrack = remember(allTracks, route.trackId) {
+                                        allTracks.firstOrNull { it.id == route.trackId }
+                                    }
+                                    AudioTrimmerScreen(
+                                        track = targetTrack,
+                                        onBack = { navController.popBackStack() },
+                                        onExportComplete = { result, title, isRingtone ->
+                                            viewModel.addTrimmedClipToLibrary(result, title, isRingtone)
+                                        },
+                                        onSendLoopToStudio = { loopName, pcm22k ->
+                                            aiStudioViewModel.attachSampledLoop(loopName, pcm22k)
+                                            viewModel.showStatusMessage("Loaded \"$loopName\" into Generate Music Studio")
+                                            navigateTopLevel(AiStudioRoute)
+                                        },
+                                        bottomPadding = listBottomPadding
                                     )
                                 }
 
@@ -599,6 +760,9 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
 
                                     val resolvedTracks = when (route.filterType) {
                                         "PLAYLIST" -> playlistTracks
+                                        "SMART_RULE" -> smartPlaylists.firstOrNull {
+                                            it.rule.id.toString() == route.filterKey
+                                        }?.tracks.orEmpty()
                                         "ARTIST" -> allTracks.filter { it.artist == route.filterKey }
                                         "ALBUM" -> allTracks.filter { it.album == route.filterKey }
                                         "GENRE" -> allTracks.filter { it.genre == route.filterKey }
@@ -624,6 +788,10 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                                         onAddToQueue = viewModel::addToQueue,
                                         onAddToPlaylist = { trackPendingPlaylistAdd = it },
                                         onShowDetails = { trackPendingDetails = it },
+                                        onEditTags = { trackPendingTagEdit = it },
+                                        onTrimTrack = { track ->
+                                            navController.navigate(AudioTrimmerRoute(track.id)) { launchSingleTop = true }
+                                        },
                                         onRemoveFromPlaylist = if (route.filterType == "PLAYLIST") {
                                             { track -> viewModel.removeTrackFromPlaylist(route.playlistId, track.id) }
                                         } else null
@@ -701,6 +869,18 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                 },
                 onOpenListenTogether = {
                     navController.navigate(ListenTogetherRoute) { launchSingleTop = true }
+                },
+                onOpenMoods = {
+                    navController.navigate(MoodsRoute) { launchSingleTop = true }
+                },
+                onOpenPartyDj = {
+                    navController.navigate(PartyDjRoute) { launchSingleTop = true }
+                },
+                onOpenLibraryHygiene = {
+                    navController.navigate(LibraryHygieneRoute) { launchSingleTop = true }
+                },
+                onOpenBackupRestore = {
+                    navController.navigate(BackupRestoreRoute) { launchSingleTop = true }
                 },
                 onScanDeviceAudio = { triggerAudioScanOrPermission() },
                 onImportAudioFiles = { importFilesLauncher.launch(arrayOf("audio/*")) },
@@ -829,7 +1009,46 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
             TrackDetailsBottomSheet(
                 track = track,
                 onDismiss = { trackPendingDetails = null },
-                onPlay = { viewModel.playTrack(track, allTracks) }
+                onPlay = { viewModel.playTrack(track, allTracks) },
+                onEditTags = { trackPendingTagEdit = track },
+                onTrimTrack = {
+                    isNowPlayingOpen = false
+                    navController.navigate(AudioTrimmerRoute(track.id)) { launchSingleTop = true }
+                }
+            )
+        }
+
+        trackPendingTagEdit?.let { track ->
+            TagEditorDialog(
+                track = track,
+                onDismiss = { trackPendingTagEdit = null },
+                onPickCustomArt = { uri -> viewModel.copyCustomAlbumArt(track.id, uri) },
+                onAiCleanTags = { viewModel.aiCleanTrackTags(it) },
+                onSave = { title, artist, album, genre, moodTag, bpm, year, trackNumber, customArtUri ->
+                    viewModel.updateTrackMetadata(
+                        trackId = track.id,
+                        title = title,
+                        artist = artist,
+                        album = album,
+                        genre = genre,
+                        moodTag = moodTag,
+                        bpm = bpm,
+                        year = year,
+                        trackNumber = trackNumber,
+                        customArtUri = customArtUri
+                    )
+                    trackPendingTagEdit = null
+                }
+            )
+        }
+
+        if (showCreateSmartRuleDialog) {
+            CreateSmartPlaylistDialog(
+                onDismiss = { showCreateSmartRuleDialog = false },
+                onCreate = { rule ->
+                    viewModel.saveSmartPlaylistRule(rule)
+                    showCreateSmartRuleDialog = false
+                }
             )
         }
 

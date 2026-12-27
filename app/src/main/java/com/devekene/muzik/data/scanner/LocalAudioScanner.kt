@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import com.devekene.muzik.ai.MoodScannerEngine
 import com.devekene.muzik.data.local.TrackEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -30,6 +31,12 @@ class LocalAudioScanner(private val context: Context) {
             add(MediaStore.Audio.Media.MIME_TYPE)
             add(MediaStore.Audio.Media.DATE_ADDED)
             add(MediaStore.Audio.Media.DISPLAY_NAME)
+            add(MediaStore.Audio.Media.SIZE)
+            add(MediaStore.Audio.Media.YEAR)
+            add(MediaStore.Audio.Media.TRACK)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Audio.Media.RELATIVE_PATH)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 add(MediaStore.Audio.AudioColumns.GENRE)
             }
@@ -56,6 +63,12 @@ class LocalAudioScanner(private val context: Context) {
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
                 val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
                 val displayCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+                val yearCol = cursor.getColumnIndex(MediaStore.Audio.Media.YEAR)
+                val trackNumCol = cursor.getColumnIndex(MediaStore.Audio.Media.TRACK)
+                val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+                } else -1
                 val genreCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     cursor.getColumnIndex(MediaStore.Audio.AudioColumns.GENRE)
                 } else -1
@@ -80,11 +93,19 @@ class LocalAudioScanner(private val context: Context) {
                     val mimeType = cursor.getString(mimeCol) ?: "audio/mpeg"
                     val displayName = cursor.getString(displayCol) ?: ""
                     val dateAdded = cursor.getLong(dateCol) * 1000L
+                    val fileSize = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                    val year = if (yearCol >= 0) cursor.getInt(yearCol).coerceIn(0, 2100) else 0
+                    val trackNum = if (trackNumCol >= 0) (cursor.getInt(trackNumCol) % 1000).coerceAtLeast(0) else 0
+                    val folderPath = if (relPathCol >= 0) {
+                        cursor.getString(relPathCol)?.trimEnd('/')?.ifBlank { "Internal Storage" } ?: "Local Music"
+                    } else {
+                        "Local Music"
+                    }
 
                     val genreFromCol = if (genreCol >= 0) cursor.getString(genreCol) else null
-                    val rawGenre = genreFromCol?.takeIf { it.isNotBlank() }
+                    val rawGenre = (genreFromCol?.takeIf { it.isNotBlank() }
                         ?: genreMap[mediaId]
-                        ?: inferGenreFromMimeOrPath(displayName, mimeType)
+                        ?: inferGenreFromMimeOrPath(displayName, mimeType)).trim().ifBlank { "General" }
 
                     val albumArtUri = if (albumId > 0L) {
                         ContentUris.withAppendedId(
@@ -94,6 +115,14 @@ class LocalAudioScanner(private val context: Context) {
                     } else null
 
                     val audioSpecs = probeAudioSpecs(contentUri, mimeType, displayName)
+                    val initialMood = MoodScannerEngine.classifyDeterministic(
+                        trackId = mediaId,
+                        title = rawTitle,
+                        artist = rawArtist,
+                        album = rawAlbum,
+                        genre = rawGenre,
+                        durationMs = durationMs
+                    )
 
                     results.add(
                         TrackEntity(
@@ -102,7 +131,7 @@ class LocalAudioScanner(private val context: Context) {
                             title = rawTitle,
                             artist = rawArtist,
                             album = rawAlbum,
-                            genre = rawGenre.trim().ifBlank { "General" },
+                            genre = rawGenre,
                             durationMs = durationMs,
                             albumArtUri = albumArtUri,
                             mimeType = mimeType,
@@ -111,7 +140,13 @@ class LocalAudioScanner(private val context: Context) {
                             bitrateKbps = audioSpecs.bitrateKbps,
                             isLossless = audioSpecs.isLossless,
                             isOfflineAvailable = true,
-                            dateAdded = dateAdded
+                            dateAdded = dateAdded,
+                            moodTag = initialMood.mood.id,
+                            bpm = initialMood.bpm,
+                            folderPath = folderPath,
+                            fileSizeBytes = fileSize,
+                            trackYear = year,
+                            trackNumber = trackNum
                         )
                     )
                 }
@@ -122,10 +157,15 @@ class LocalAudioScanner(private val context: Context) {
 
     suspend fun extractFromDocumentUri(uri: Uri): TrackEntity? = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
-        val displayName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        var displayName = uri.lastPathSegment ?: "Imported Audio"
+        var fileSize = 0L
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
             ?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
-            } ?: uri.lastPathSegment ?: "Imported Audio"
+                if (c.moveToFirst()) {
+                    displayName = c.getString(0) ?: displayName
+                    fileSize = c.getLong(1).coerceAtLeast(0L)
+                }
+            }
 
         val mimeType = resolver.getType(uri) ?: guessMimeFromFilename(displayName)
         val retriever = MediaMetadataRetriever()
@@ -135,6 +175,7 @@ class LocalAudioScanner(private val context: Context) {
         var genre: String? = null
         var durationMs = 0L
         var bitrateKbps = 0
+        var year = 0
 
         try {
             retriever.setDataSource(context, uri)
@@ -147,6 +188,8 @@ class LocalAudioScanner(private val context: Context) {
                 ?.toLongOrNull() ?: 0L
             bitrateKbps = (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
                 ?.toIntOrNull() ?: 0) / 1000
+            year = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
+                ?.take(4)?.toIntOrNull() ?: 0
         } catch (_: Exception) {
         } finally {
             runCatching { retriever.release() }
@@ -154,14 +197,27 @@ class LocalAudioScanner(private val context: Context) {
 
         val specs = probeAudioSpecs(uri, mimeType, displayName, fallbackBitrateKbps = bitrateKbps)
         val stableId = -abs(uri.toString().hashCode().toLong()).coerceAtLeast(1L)
+        val finalTitle = title?.takeIf { it.isNotBlank() } ?: displayName.substringBeforeLast('.')
+        val finalArtist = artist?.takeIf { it.isNotBlank() } ?: "Unknown Artist"
+        val finalAlbum = album?.takeIf { it.isNotBlank() } ?: "Imported Library"
+        val finalGenre = genre?.takeIf { it.isNotBlank() } ?: "Hi-Fi Import"
+
+        val initialMood = MoodScannerEngine.classifyDeterministic(
+            trackId = if (stableId == 0L) -1L else stableId,
+            title = finalTitle,
+            artist = finalArtist,
+            album = finalAlbum,
+            genre = finalGenre,
+            durationMs = durationMs
+        )
 
         TrackEntity(
             id = if (stableId == 0L) -1L else stableId,
             uriString = uri.toString(),
-            title = title?.takeIf { it.isNotBlank() } ?: displayName.substringBeforeLast('.'),
-            artist = artist?.takeIf { it.isNotBlank() } ?: "Unknown Artist",
-            album = album?.takeIf { it.isNotBlank() } ?: "Imported Library",
-            genre = genre?.takeIf { it.isNotBlank() } ?: "Hi-Fi Import",
+            title = finalTitle,
+            artist = finalArtist,
+            album = finalAlbum,
+            genre = finalGenre,
             durationMs = durationMs,
             albumArtUri = null,
             mimeType = mimeType,
@@ -170,7 +226,12 @@ class LocalAudioScanner(private val context: Context) {
             bitrateKbps = specs.bitrateKbps,
             isLossless = specs.isLossless,
             isOfflineAvailable = true,
-            dateAdded = System.currentTimeMillis()
+            dateAdded = System.currentTimeMillis(),
+            moodTag = initialMood.mood.id,
+            bpm = initialMood.bpm,
+            folderPath = "Imported Files",
+            fileSizeBytes = fileSize,
+            trackYear = year
         )
     }
 

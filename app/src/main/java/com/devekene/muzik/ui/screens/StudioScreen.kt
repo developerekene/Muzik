@@ -79,9 +79,12 @@ import com.devekene.muzik.data.model.BluetoothSyncState
 import com.devekene.muzik.data.model.EqBandUi
 import com.devekene.muzik.data.model.EqPreset
 import com.devekene.muzik.data.model.EqualizerState
+import com.devekene.muzik.data.model.HeadphoneAutoEqProfile
 import com.devekene.muzik.data.model.MasteringProfile
+import com.devekene.muzik.data.model.TenBandEqState
 import com.devekene.muzik.data.model.ThemeMode
 import com.devekene.muzik.data.model.VisualizerMode
+import com.devekene.muzik.ui.components.TenBandAutoEqCard
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -112,6 +115,11 @@ fun StudioScreen(
     onToggleDynamicColor: (Boolean) -> Unit,
     onScanAudio: () -> Unit,
     onImportAudio: () -> Unit,
+    tenBandEqState: TenBandEqState = TenBandEqState(),
+    onToggleTenBandEq: (Boolean) -> Unit = {},
+    onChangeTenBandGain: (Int, Float) -> Unit = { _, _ -> },
+    onApplyAutoEqProfile: (HeadphoneAutoEqProfile) -> Unit = {},
+    onResetTenBandFlat: () -> Unit = {},
     onBack: (() -> Unit)? = null
 ) {
     if (onBack != null) {
@@ -295,6 +303,18 @@ fun StudioScreen(
                     )
                 }
             }
+        }
+
+        // 10-Band Parametric EQ & Headphone AutoEQ Card
+        item {
+            TenBandAutoEqCard(
+                state = tenBandEqState,
+                connectedDeviceName = bluetoothState.activeDevice?.name,
+                onToggleEnabled = onToggleTenBandEq,
+                onChangeBandGain = onChangeTenBandGain,
+                onApplyProfile = onApplyAutoEqProfile,
+                onResetFlat = onResetTenBandFlat
+            )
         }
 
         // Smart Loudness Normalization (ReplayGain) & One-Tap Mastering

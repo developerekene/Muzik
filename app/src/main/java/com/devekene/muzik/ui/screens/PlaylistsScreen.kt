@@ -39,18 +39,25 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material3.OutlinedButton
 import com.devekene.muzik.data.model.PlaylistSummary
+import com.devekene.muzik.data.model.SmartPlaylistSummary
 import com.devekene.muzik.ui.components.ArtworkImage
 
 @Composable
 fun PlaylistsScreen(
     playlists: List<PlaylistSummary>,
+    smartPlaylists: List<SmartPlaylistSummary> = emptyList(),
     favoritesCount: Int,
     losslessCount: Int,
     offlineCount: Int,
     recentCount: Int,
     bottomContentPadding: Dp,
     onCreatePlaylist: () -> Unit,
+    onCreateSmartRule: () -> Unit = {},
+    onDeleteSmartRule: (Long) -> Unit = {},
+    onOpenSmartRule: (SmartPlaylistSummary) -> Unit = {},
     onOpenSmartDj: () -> Unit,
     onDeletePlaylist: (Long) -> Unit,
     onOpenPlaylist: (PlaylistSummary) -> Unit,
@@ -166,6 +173,82 @@ fun PlaylistsScreen(
                     icon = Icons.Rounded.History,
                     onClick = { onOpenSmartCollection("Recently Played", "RECENT") }
                 )
+            }
+        }
+
+        if (smartPlaylists.isNotEmpty()) {
+            item {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "SMART DYNAMIC PLAYLISTS (${smartPlaylists.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = onCreateSmartRule,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("create_smart_rule_button")
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Smart Rule")
+                    }
+                }
+            }
+
+            items(smartPlaylists, key = { "smart_${it.rule.id}_${it.rule.name}" }) { summary ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { onOpenSmartRule(summary) }
+                        .testTag("smart_playlist_row_${summary.rule.id}")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            modifier = Modifier.size(46.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bolt,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(summary.rule.name, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "${summary.tracks.size} matching tracks • ${summary.rule.subtitle.ifBlank { "Live Auto-Rule" }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (!summary.rule.isBuiltIn) {
+                            IconButton(onClick = { onDeleteSmartRule(summary.rule.id) }) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Delete smart rule",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 

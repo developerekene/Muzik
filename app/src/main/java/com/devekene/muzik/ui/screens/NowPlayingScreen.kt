@@ -139,11 +139,11 @@ fun NowPlayingScreen(
         mutableStateOf(AlbumAdaptivePalette(fallbackPrimary, fallbackSecondary))
     }
 
-    LaunchedEffect(track.albumArtUri, albumAdaptiveEnabled) {
+    LaunchedEffect(track.effectiveAlbumArtUri, albumAdaptiveEnabled) {
         adaptedPalette = if (albumAdaptiveEnabled) {
             AlbumPaletteExtractor.extract(
                 context = context,
-                albumArtUri = track.albumArtUri,
+                albumArtUri = track.effectiveAlbumArtUri,
                 fallbackAccent = fallbackPrimary,
                 fallbackSecondary = fallbackSecondary
             )
@@ -322,7 +322,7 @@ fun NowPlayingScreen(
                                     )
                                 }
                                 ArtworkImage(
-                                    artUri = track.albumArtUri,
+                                    artUri = track.effectiveAlbumArtUri,
                                     contentDescription = stringResource(R.string.cd_album_art),
                                     cornerRadius = if (visualizerMode == VisualizerMode.VINYL_GROOVE) 140.dp else 26.dp,
                                     modifier = Modifier

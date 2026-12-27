@@ -17,15 +17,19 @@ import com.devekene.muzik.ai.StudioStemTracks
 import com.devekene.muzik.ai.VoiceRecorderHelper
 import com.devekene.muzik.data.model.AudioTrack
 import com.devekene.muzik.data.model.MasteringProfile
+import com.devekene.muzik.data.model.StudioDraftProject
 import com.devekene.muzik.playback.AudioEngineLocator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.roundToInt
 
 private const val TAG = "AiStudioViewModel"
 
@@ -58,9 +62,13 @@ class AiStudioViewModel(application: Application) : AndroidViewModel(application
     val voiceAmplitude: StateFlow<Float> = voiceRecorder.amplitude
     val voiceDurationMs: StateFlow<Long> = voiceRecorder.recordedDurationMs
     val hasVoiceRecording: StateFlow<Boolean> = voiceRecorder.hasRecording
+    val voiceTakeCount: StateFlow<Int> = voiceRecorder.takeCount
     val isVoicePreviewPlaying: StateFlow<Boolean> = voiceRecorder.isPreviewPlaying
     val voiceError: StateFlow<String?> = voiceRecorder.errorMessage
     val isMixPlaying: StateFlow<Boolean> = synthEngine.isMixPlaying
+
+    val savedDrafts: StateFlow<List<StudioDraftProject>> = repository.studioDrafts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _prompt = MutableStateFlow("")
     val prompt: StateFlow<String> = _prompt.asStateFlow()
@@ -75,6 +83,24 @@ class AiStudioViewModel(application: Application) : AndroidViewModel(application
         setOf(StudioSoundPad.WARM_RHODES, StudioSoundPad.LOFI_KIT)
     )
     val selectedPads: StateFlow<Set<StudioSoundPad>> = _selectedPads.asStateFlow()
+
+    private val _kickSteps = MutableStateFlow(listOf(1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0))
+    val kickSteps: StateFlow<List<Int>> = _kickSteps.asStateFlow()
+
+    private val _snareSteps = MutableStateFlow(listOf(0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0))
+    val snareSteps: StateFlow<List<Int>> = _snareSteps.asStateFlow()
+
+    private val _hiHatSteps = MutableStateFlow(listOf(1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1))
+    val hiHatSteps: StateFlow<List<Int>> = _hiHatSteps.asStateFlow()
+
+    private val _chordSteps = MutableStateFlow(listOf(1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0))
+    val chordSteps: StateFlow<List<Int>> = _chordSteps.asStateFlow()
+
+    private val _sampledLoopName = MutableStateFlow<String?>(null)
+    val sampledLoopName: StateFlow<String?> = _sampledLoopName.asStateFlow()
+    private var sampledLoopPcm22k: ShortArray? = null
+
+    private val tapTimestamps = ArrayDeque<Long>()
 
     private val _mixSettings = MutableStateFlow(StudioMixSettings())
     val mixSettings: StateFlow<StudioMixSettings> = _mixSettings.asStateFlow()
@@ -97,6 +123,103 @@ class AiStudioViewModel(application: Application) : AndroidViewModel(application
 
     fun updateBpm(newBpm: Int) {
         _bpm.value = newBpm.coerceIn(65, 160)
+    }
+
+    fun tapTempo() {
+        val now = System.currentTimeMillis()
+        if (tapTimestamps.isNotEmpty() && now - tapTimestamps.last() > 2200L) {
+            tapTimestamps.clear()
+        }
+        tapTimestamps.addLast(now)
+        while (tapTimestamps.size > 6) tapTimestamps.removeFirst()
+        if (tapTimestamps.size >= 2) {
+            val intervals = tapTimestamps.zipWithNext { a, b -> (b - a).coerceAtLeast(150L) }
+            val avgMs = intervals.average()
+            val detected = (60_000.0 / avgMs).roundToInt().coerceIn(65, 160)
+            _bpm.value = detected
+        }
+    }
+
+    fun toggleSequencerStep(lane: String, stepIndex: Int) {
+        if (stepIndex !in 0..15) return
+        fun flip(list: List<Int>): List<Int> = list.mapIndexed { idx, v ->
+            if (idx == stepIndex) (if (v == 1) 0 else 1) else v
+        }
+        when (lane) {
+            "kick" -> _kickSteps.update(::flip)
+            "snare" -> _snareSteps.update(::flip)
+            "hat" -> _hiHatSteps.update(::flip)
+            "chord" -> _chordSteps.update(::flip)
+        }
+    }
+
+    fun resetSequencerPattern() {
+        _kickSteps.value = listOf(1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0)
+        _snareSteps.value = listOf(0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0)
+        _hiHatSteps.value = listOf(1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1)
+        _chordSteps.value = listOf(1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0)
+    }
+
+    fun attachSampledLoop(name: String, pcm22k: ShortArray) {
+        sampledLoopPcm22k = pcm22k
+        _sampledLoopName.value = name
+    }
+
+    fun clearSampledLoop() {
+        sampledLoopPcm22k = null
+        _sampledLoopName.value = null
+    }
+
+    fun saveCurrentDraft(onSaved: (String) -> Unit) {
+        viewModelScope.launch {
+            val title = _prompt.value.trim().take(28).ifBlank { "${_selectedStyle.value} ${_bpm.value} BPM" }
+            val payload = org.json.JSONObject().apply {
+                put("pads", org.json.JSONArray(_selectedPads.value.map { it.id }))
+                put("kick", org.json.JSONArray(_kickSteps.value))
+                put("snare", org.json.JSONArray(_snareSteps.value))
+                put("hat", org.json.JSONArray(_hiHatSteps.value))
+                put("chord", org.json.JSONArray(_chordSteps.value))
+            }.toString()
+            repository.saveStudioDraft(
+                title = title,
+                style = _selectedStyle.value,
+                bpm = _bpm.value,
+                prompt = _prompt.value,
+                payloadJson = payload
+            )
+            onSaved("Saved studio draft \"$title\"")
+        }
+    }
+
+    fun loadDraft(draft: StudioDraftProject, onLoaded: (String) -> Unit) {
+        _prompt.value = draft.prompt
+        _selectedStyle.value = draft.style
+        _bpm.value = draft.bpm.coerceIn(65, 160)
+        runCatching {
+            val obj = org.json.JSONObject(draft.payloadJson)
+            val padsArr = obj.optJSONArray("pads")
+            if (padsArr != null) {
+                val padIds = (0 until padsArr.length()).mapNotNull { padsArr.optString(it) }
+                val restoredPads = padIds.mapNotNull { id ->
+                    StudioSoundPad.entries.firstOrNull { it.id == id }
+                }.toSet()
+                if (restoredPads.isNotEmpty()) _selectedPads.value = restoredPads
+            }
+            fun parseSteps(key: String): List<Int>? {
+                val arr = obj.optJSONArray(key) ?: return null
+                if (arr.length() != 16) return null
+                return (0 until 16).map { if (arr.optInt(it, 0) == 1) 1 else 0 }
+            }
+            parseSteps("kick")?.let { _kickSteps.value = it }
+            parseSteps("snare")?.let { _snareSteps.value = it }
+            parseSteps("hat")?.let { _hiHatSteps.value = it }
+            parseSteps("chord")?.let { _chordSteps.value = it }
+        }
+        onLoaded("Loaded draft \"${draft.title}\"")
+    }
+
+    fun deleteDraft(draftId: Long) {
+        viewModelScope.launch { repository.deleteStudioDraft(draftId) }
     }
 
     fun selectExportFormat(format: StudioExportFormat) {
@@ -200,9 +323,9 @@ class AiStudioViewModel(application: Application) : AndroidViewModel(application
 
     fun hasRecordPermission(): Boolean = voiceRecorder.hasRecordPermission()
 
-    fun startVoiceRecording() {
+    fun startVoiceRecording(overdub: Boolean = false) {
         synthEngine.stopPlayback()
-        voiceRecorder.startRecording()
+        voiceRecorder.startRecording(overdub = overdub)
     }
 
     fun stopVoiceRecording() {
@@ -236,12 +359,19 @@ class AiStudioViewModel(application: Application) : AndroidViewModel(application
             )
             try {
                 val wavBytes = voiceRecorder.readWavBytes()
-                val blueprint = composer.composeTrack(
+                val rawBlueprint = composer.composeTrack(
                     prompt = _prompt.value,
                     style = _selectedStyle.value,
                     targetBpm = _bpm.value,
                     selectedSounds = _selectedPads.value.toList(),
                     voiceWavBytes = wavBytes
+                )
+                // Respect the user's 16-step beat sequencer grid & BPM
+                val blueprint = rawBlueprint.copy(
+                    bpm = _bpm.value,
+                    kickSteps = _kickSteps.value,
+                    snareSteps = _snareSteps.value,
+                    hiHatSteps = _hiHatSteps.value
                 )
 
                 _generationState.value = AiStudioGenerationState.Composing(
@@ -256,7 +386,9 @@ class AiStudioViewModel(application: Application) : AndroidViewModel(application
                     selectedPads = _selectedPads.value,
                     voicePcm22k = voicePcm,
                     outputFile = outFile,
-                    mixSettings = _mixSettings.value
+                    mixSettings = _mixSettings.value,
+                    sampledLoopPcm22k = sampledLoopPcm22k,
+                    chordSteps = _chordSteps.value
                 )
 
                 _generationState.value = AiStudioGenerationState.Ready(

@@ -26,7 +26,9 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -164,7 +166,7 @@ fun MuzikWordmarkLogo(
 }
 
 fun formatDuration(durationMs: Long): String {
-    if (durationMs <= 0L) return "LIVE"
+    if (durationMs <= 0L) return "0:00"
     val totalSeconds = durationMs / 1000L
     val hours = totalSeconds / 3600L
     val minutes = (totalSeconds % 3600L) / 60L
@@ -174,6 +176,23 @@ fun formatDuration(durationMs: Long): String {
     } else {
         String.format(Locale.US, "%02d:%02d", minutes, seconds)
     }
+}
+
+fun formatDurationMs(durationMs: Long): String = formatDuration(durationMs)
+
+@Composable
+fun TrackArtwork(
+    albumArtUri: String?,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 12.dp
+) {
+    ArtworkImage(
+        artUri = albumArtUri,
+        contentDescription = contentDescription,
+        modifier = modifier,
+        cornerRadius = cornerRadius
+    )
 }
 
 @Composable
@@ -306,6 +325,87 @@ fun BluetoothOutputPill(
 }
 
 @Composable
+fun TrackRowItem(
+    track: AudioTrack,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onMoreClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val rowContainer = if (isCurrent) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    Surface(
+        color = rowContainer,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isCurrent) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+            }
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            ArtworkImage(
+                artUri = track.effectiveAlbumArtUri,
+                contentDescription = stringResource(R.string.cd_album_art),
+                modifier = Modifier.size(48.dp),
+                cornerRadius = 10.dp
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = buildString {
+                        append(track.artist)
+                        if (track.bpm > 0) append(" • ${track.bpm} BPM")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = onToggleFavorite) {
+                Icon(
+                    imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = stringResource(R.string.cd_favorite),
+                    tint = if (track.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = onMoreClick) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Track options",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun TrackRow(
     track: AudioTrack,
     isCurrentTrack: Boolean,
@@ -316,6 +416,8 @@ fun TrackRow(
     onAddToPlaylist: () -> Unit,
     onShowDetails: () -> Unit,
     onRemoveFromPlaylist: (() -> Unit)? = null,
+    onEditTags: (() -> Unit)? = null,
+    onTrimTrack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -351,7 +453,7 @@ fun TrackRow(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 ArtworkImage(
-                    artUri = track.albumArtUri,
+                    artUri = track.effectiveAlbumArtUri,
                     contentDescription = stringResource(R.string.cd_album_art),
                     modifier = Modifier.size(52.dp),
                     cornerRadius = 12.dp
@@ -467,6 +569,26 @@ fun TrackRow(
                             onShowDetails()
                         }
                     )
+                    if (onEditTags != null) {
+                        DropdownMenuItem(
+                            text = { Text("Edit Tags & Cover Art") },
+                            leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onEditTags()
+                            }
+                        )
+                    }
+                    if (onTrimTrack != null) {
+                        DropdownMenuItem(
+                            text = { Text("Trim / Ringtone / Sample") },
+                            leadingIcon = { Icon(Icons.Rounded.ContentCut, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onTrimTrack()
+                            }
+                        )
+                    }
                     if (onRemoveFromPlaylist != null) {
                         DropdownMenuItem(
                             text = { Text("Remove from Playlist") },
@@ -578,7 +700,7 @@ fun MiniPlayerBar(
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 ArtworkImage(
-                    artUri = track.albumArtUri,
+                    artUri = track.effectiveAlbumArtUri,
                     contentDescription = stringResource(R.string.cd_album_art),
                     modifier = Modifier.size(46.dp),
                     cornerRadius = 10.dp

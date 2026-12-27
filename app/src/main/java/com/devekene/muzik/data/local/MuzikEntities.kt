@@ -7,6 +7,8 @@ import androidx.room.PrimaryKey
 import com.devekene.muzik.data.model.AudioTrack
 import com.devekene.muzik.data.model.BluetoothDeviceProfile
 import com.devekene.muzik.data.model.EqPreset
+import com.devekene.muzik.data.model.SmartPlaylistRule
+import com.devekene.muzik.data.model.StudioDraftProject
 import com.devekene.muzik.data.model.TrackBookmark
 
 @Entity(tableName = "tracks")
@@ -30,7 +32,14 @@ data class TrackEntity(
     val playCount: Int = 0,
     val dateAdded: Long = System.currentTimeMillis(),
     val resumePositionMs: Long = 0L,
-    val rememberPosition: Boolean = false
+    val rememberPosition: Boolean = false,
+    val moodTag: String = "",
+    val bpm: Int = 0,
+    val folderPath: String = "Local Music",
+    val fileSizeBytes: Long = 0L,
+    val customAlbumArtUri: String? = null,
+    val trackYear: Int = 0,
+    val trackNumber: Int = 0
 )
 
 @Entity(tableName = "playlists")
@@ -123,6 +132,33 @@ data class ListeningSessionEntity(
     val timestamp: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "smart_playlist_rules")
+data class SmartPlaylistRuleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val subtitle: String = "",
+    val moodFilter: String? = null,
+    val minBpm: Int = 0,
+    val maxBpm: Int = 0,
+    val losslessOnly: Boolean = false,
+    val favoritesOnly: Boolean = false,
+    val neverPlayedOnly: Boolean = false,
+    val minDurationSec: Int = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "studio_draft_projects")
+data class StudioDraftProjectEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val style: String,
+    val bpm: Int,
+    val prompt: String,
+    val payloadJson: String,
+    val voiceFilePath: String? = null,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 fun TrackEntity.toDomain(): AudioTrack = AudioTrack(
     id = id,
     uriString = uriString,
@@ -143,7 +179,14 @@ fun TrackEntity.toDomain(): AudioTrack = AudioTrack(
     playCount = playCount,
     dateAdded = dateAdded,
     resumePositionMs = resumePositionMs,
-    rememberPosition = rememberPosition
+    rememberPosition = rememberPosition,
+    moodTag = moodTag,
+    bpm = bpm,
+    folderPath = folderPath,
+    fileSizeBytes = fileSizeBytes,
+    customAlbumArtUri = customAlbumArtUri,
+    trackYear = trackYear,
+    trackNumber = trackNumber
 )
 
 fun AudioTrack.toEntity(): TrackEntity = TrackEntity(
@@ -166,7 +209,14 @@ fun AudioTrack.toEntity(): TrackEntity = TrackEntity(
     playCount = playCount,
     dateAdded = dateAdded,
     resumePositionMs = resumePositionMs,
-    rememberPosition = rememberPosition
+    rememberPosition = rememberPosition,
+    moodTag = moodTag,
+    bpm = bpm,
+    folderPath = folderPath,
+    fileSizeBytes = fileSizeBytes,
+    customAlbumArtUri = customAlbumArtUri,
+    trackYear = trackYear,
+    trackNumber = trackNumber
 )
 
 fun EqPresetEntity.toDomain(): EqPreset = EqPreset(
@@ -206,4 +256,42 @@ fun TrackBookmarkEntity.toDomain(): TrackBookmark = TrackBookmark(
     positionMs = positionMs,
     label = label,
     createdAt = createdAt
+)
+
+fun SmartPlaylistRuleEntity.toDomain(): SmartPlaylistRule = SmartPlaylistRule(
+    id = id,
+    name = name,
+    subtitle = subtitle,
+    moodFilter = moodFilter,
+    minBpm = minBpm,
+    maxBpm = maxBpm,
+    losslessOnly = losslessOnly,
+    favoritesOnly = favoritesOnly,
+    neverPlayedOnly = neverPlayedOnly,
+    minDurationSec = minDurationSec,
+    isBuiltIn = false
+)
+
+fun SmartPlaylistRule.toEntity(): SmartPlaylistRuleEntity = SmartPlaylistRuleEntity(
+    id = id,
+    name = name,
+    subtitle = subtitle,
+    moodFilter = moodFilter,
+    minBpm = minBpm,
+    maxBpm = maxBpm,
+    losslessOnly = losslessOnly,
+    favoritesOnly = favoritesOnly,
+    neverPlayedOnly = neverPlayedOnly,
+    minDurationSec = minDurationSec
+)
+
+fun StudioDraftProjectEntity.toDomain(): StudioDraftProject = StudioDraftProject(
+    id = id,
+    title = title,
+    style = style,
+    bpm = bpm,
+    prompt = prompt,
+    payloadJson = payloadJson,
+    voiceFilePath = voiceFilePath,
+    updatedAt = updatedAt
 )

@@ -52,6 +52,8 @@ fun CollectionDetailScreen(
     onAddToQueue: (AudioTrack) -> Unit,
     onAddToPlaylist: (AudioTrack) -> Unit,
     onShowDetails: (AudioTrack) -> Unit,
+    onEditTags: ((AudioTrack) -> Unit)? = null,
+    onTrimTrack: ((AudioTrack) -> Unit)? = null,
     onRemoveFromPlaylist: ((AudioTrack) -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
@@ -91,7 +93,7 @@ fun CollectionDetailScreen(
                     .padding(vertical = 4.dp)
             ) {
                 ArtworkImage(
-                    artUri = tracks.firstNotNullOfOrNull { it.albumArtUri },
+                    artUri = tracks.firstNotNullOfOrNull { it.effectiveAlbumArtUri },
                     contentDescription = title,
                     modifier = Modifier.size(86.dp),
                     cornerRadius = 18.dp
@@ -137,6 +139,8 @@ fun CollectionDetailScreen(
                     onAddToQueue = { onAddToQueue(track) },
                     onAddToPlaylist = { onAddToPlaylist(track) },
                     onShowDetails = { onShowDetails(track) },
+                    onEditTags = onEditTags?.let { cb -> { cb(track) } },
+                    onTrimTrack = onTrimTrack?.let { cb -> { cb(track) } },
                     onRemoveFromPlaylist = if (isUserPlaylist && onRemoveFromPlaylist != null) {
                         { onRemoveFromPlaylist(track) }
                     } else null

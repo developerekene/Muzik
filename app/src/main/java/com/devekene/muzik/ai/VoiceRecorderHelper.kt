@@ -60,6 +60,9 @@ class VoiceRecorderHelper(private val context: Context) {
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
+    private val _takeCount = MutableStateFlow(0)
+    val takeCount: StateFlow<Int> = _takeCount.asStateFlow()
+
     fun hasRecordPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
             context,
@@ -68,7 +71,7 @@ class VoiceRecorderHelper(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun startRecording() {
+    fun startRecording(overdub: Boolean = false) {
         if (_isRecording.value) return
         if (!hasRecordPermission()) {
             _errorMessage.value = "Microphone permission is required to record your voice."
@@ -77,9 +80,17 @@ class VoiceRecorderHelper(private val context: Context) {
 
         stopPreview()
         _errorMessage.value = null
-        recordedPcmSamples.clear()
-        _hasRecording.value = false
-        _recordedDurationMs.value = 0L
+        val previousTake = if (overdub) {
+            synchronized(recordedPcmSamples) { recordedPcmSamples.toShortArray() }
+        } else {
+            ShortArray(0)
+        }
+        synchronized(recordedPcmSamples) { recordedPcmSamples.clear() }
+        if (!overdub) {
+            _hasRecording.value = false
+            _recordedDurationMs.value = 0L
+            _takeCount.value = 0
+        }
 
         val minBufBytes = AudioRecord.getMinBufferSize(
             VOICE_SAMPLE_RATE,
@@ -113,24 +124,23 @@ class VoiceRecorderHelper(private val context: Context) {
         recordJob = scope.launch {
             val readBuffer = ShortArray(1024)
             val maxSamples = VOICE_SAMPLE_RATE * MAX_VOICE_SECONDS
+            val newTake = mutableListOf<Short>()
             try {
                 recorder.startRecording()
-                while (isActive && _isRecording.value && recordedPcmSamples.size < maxSamples) {
+                while (isActive && _isRecording.value && newTake.size < maxSamples) {
                     val readCount = recorder.read(readBuffer, 0, readBuffer.size)
                     if (readCount > 0) {
                         var sumSquares = 0.0
-                        synchronized(recordedPcmSamples) {
-                            for (i in 0 until readCount) {
-                                val s = readBuffer[i]
-                                if (recordedPcmSamples.size < maxSamples) {
-                                    recordedPcmSamples.add(s)
-                                }
-                                sumSquares += (s * s).toDouble()
+                        for (i in 0 until readCount) {
+                            val s = readBuffer[i]
+                            if (newTake.size < maxSamples) {
+                                newTake.add(s)
                             }
+                            sumSquares += (s * s).toDouble()
                         }
                         val rms = sqrt(sumSquares / readCount) / Short.MAX_VALUE.toDouble()
                         _amplitude.value = (rms * 3.2).toFloat().coerceIn(0f, 1f)
-                        _recordedDurationMs.value = (recordedPcmSamples.size * 1000L) / VOICE_SAMPLE_RATE
+                        _recordedDurationMs.value = (newTake.size * 1000L) / VOICE_SAMPLE_RATE
                     }
                 }
             } catch (e: Exception) {
@@ -142,11 +152,32 @@ class VoiceRecorderHelper(private val context: Context) {
                 activeRecorder = null
                 _isRecording.value = false
                 _amplitude.value = 0f
-                val snapshot = synchronized(recordedPcmSamples) { recordedPcmSamples.toShortArray() }
-                if (snapshot.isNotEmpty()) {
-                    writePcmToWav(snapshot, VOICE_SAMPLE_RATE, wavFile)
-                    _recordedDurationMs.value = (snapshot.size * 1000L) / VOICE_SAMPLE_RATE
+
+                val merged: ShortArray = if (overdub && previousTake.isNotEmpty() && newTake.isNotEmpty()) {
+                    val len = maxOf(previousTake.size, newTake.size)
+                    ShortArray(len) { idx ->
+                        val a = if (idx < previousTake.size) previousTake[idx].toInt() else 0
+                        val b = if (idx < newTake.size) newTake[idx].toInt() else 0
+                        ((a * 0.65) + (b * 0.65)).toInt()
+                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                            .toShort()
+                    }
+                } else if (newTake.isNotEmpty()) {
+                    newTake.toShortArray()
+                } else {
+                    previousTake
+                }
+
+                synchronized(recordedPcmSamples) {
+                    recordedPcmSamples.clear()
+                    merged.forEach { recordedPcmSamples.add(it) }
+                }
+
+                if (merged.isNotEmpty()) {
+                    writePcmToWav(merged, VOICE_SAMPLE_RATE, wavFile)
+                    _recordedDurationMs.value = (merged.size * 1000L) / VOICE_SAMPLE_RATE
                     _hasRecording.value = true
+                    _takeCount.value = if (overdub && previousTake.isNotEmpty()) _takeCount.value + 1 else 1
                 }
             }
         }

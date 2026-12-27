@@ -52,14 +52,44 @@
             </intent-filter>
         </activity>
 
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
         <service
             android:name=".playback.MuzikPlaybackService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".widget.MuzikPlayerWidgetProvider"
+            android:exported="true"
+            android:label="Muzik Player">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/muzik_player_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MuzikQuickWidgetProvider"
+            android:exported="true"
+            android:label="Muzik Moods &amp; Studio">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/muzik_quick_widget_info" />
+        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"

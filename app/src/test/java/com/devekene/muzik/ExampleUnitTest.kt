@@ -1,22 +1,31 @@
 package com.devekene.muzik
 
+import com.devekene.muzik.ai.AcousticFeatureVector
 import com.devekene.muzik.ai.AiSongBlueprint
 import com.devekene.muzik.ai.AudioSynthEngine
+import com.devekene.muzik.ai.MoodScannerEngine
 import com.devekene.muzik.ai.StudioMixSettings
 import com.devekene.muzik.ai.StudioSoundPad
 import com.devekene.muzik.ai.buildWavHeader
 import com.devekene.muzik.ai.midiToFrequencyHz
 import com.devekene.muzik.data.local.ListeningSessionEntity
+import com.devekene.muzik.data.model.AudioTrack
 import com.devekene.muzik.data.model.EqPreset
 import com.devekene.muzik.data.model.MasteringProfile
+import com.devekene.muzik.data.model.MuzikMood
+import com.devekene.muzik.data.model.SmartPlaylistRule
 import com.devekene.muzik.data.model.StemMixState
 import com.devekene.muzik.data.repository.MuzikRepository
+import com.devekene.muzik.data.repository.SmartPlaylistEngine
+import com.devekene.muzik.playback.AudioTrimmerEngine
 import com.devekene.muzik.playback.EqualizerManager
+import com.devekene.muzik.playback.HeadphoneAutoEqCatalog
 import com.devekene.muzik.playback.LrcParser
 import com.devekene.muzik.playback.MuzikDspAudioProcessor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -94,6 +103,166 @@ class ExampleUnitTest {
         val masteredOut = masterProcessor.processPcmBuffer(stereoCenterVocal, channels = 2, sampleRate = sampleRate)
         assertTrue(masteredOut.any { it != 0.toShort() })
         assertNotEquals(normalOut.toList(), masteredOut.toList())
+    }
+
+    @Test
+    fun tenBandParametricEqAndAutoEqCatalogBoostTargetFrequency() {
+        val sampleRate = 44100
+        val frames = 4096
+        val stereo1k = ShortArray(frames * 2)
+        for (f in 0 until frames) {
+            val s = (sin(2.0 * PI * 1000.0 * f / sampleRate) * 6_000.0).toInt().toShort()
+            stereo1k[f * 2] = s
+            stereo1k[f * 2 + 1] = s
+        }
+
+        val flatProc = MuzikDspAudioProcessor()
+        val flatOut = flatProc.processPcmBuffer(stereo1k, channels = 2, sampleRate = sampleRate)
+        val flatRms = flatOut.drop(2000).map { abs(it.toInt()) }.average()
+
+        // Band index 5 is 1 kHz; boosting +9 dB should significantly raise 1 kHz energy
+        val boostedProc = MuzikDspAudioProcessor()
+        boostedProc.updateTenBandEq(true, listOf(0f, 0f, 0f, 0f, 0f, 9f, 0f, 0f, 0f, 0f))
+        val boostedOut = boostedProc.processPcmBuffer(stereo1k, channels = 2, sampleRate = sampleRate)
+        val boostedRms = boostedOut.drop(2000).map { abs(it.toInt()) }.average()
+        assertTrue("1 kHz +9 dB peaking filter should boost 1 kHz sine energy", boostedRms > flatRms * 1.8)
+
+        val sonyMatch = HeadphoneAutoEqCatalog.findBestMatchForDeviceName("Sony WH-1000XM5")
+        assertNotNull(sonyMatch)
+        assertEquals("sony_wh1000xm5", sonyMatch?.id)
+        val carMatch = HeadphoneAutoEqCatalog.findBestMatchForDeviceName("Toyota Car Audio")
+        assertNotNull(carMatch)
+        assertEquals("car_cabin_clear", carMatch?.id)
+    }
+
+    @Test
+    fun moodScannerClassifiesKeywordsAndAcousticVectors() {
+        val heartbreak = MoodScannerEngine.classifyDeterministic(
+            trackId = 1L,
+            title = "Broken Heartbreak Goodbye",
+            artist = "Nova",
+            album = "Tears",
+            genre = "R&B"
+        )
+        assertEquals(MuzikMood.HEARTBREAK, heartbreak.mood)
+
+        val bouncy = MoodScannerEngine.classifyDeterministic(
+            trackId = 2L,
+            title = "Lagos Sunset",
+            artist = "Kene",
+            album = "Afrobeats Bounce",
+            genre = "Afrobeats"
+        )
+        assertEquals(MuzikMood.BOUNCY, bouncy.mood)
+
+        val alone = MoodScannerEngine.classifyDeterministic(
+            trackId = 3L,
+            title = "Walking Alone in Solitude",
+            artist = "Echo",
+            album = "Quiet",
+            genre = "Indie"
+        )
+        assertEquals(MuzikMood.ALONE, alone.mood)
+
+        val danceByAcoustics = MoodScannerEngine.classifyDeterministic(
+            trackId = 4L,
+            title = "Untitled 04",
+            artist = "Unknown",
+            album = "Unknown",
+            genre = "Unknown",
+            acoustic = AcousticFeatureVector(
+                rmsEnergy = 0.20f,
+                zeroCrossingRate = 0.06f,
+                bassRatio = 0.55f,
+                estimatedBpm = 124
+            )
+        )
+        assertEquals(MuzikMood.DANCE, danceByAcoustics.mood)
+        assertEquals(124, danceByAcoustics.bpm)
+    }
+
+    @Test
+    fun smartPlaylistEngineEvaluatesRulesFoldersAndDuplicates() {
+        val t1 = AudioTrack(
+            id = 1L,
+            uriString = "content://a/1",
+            title = "Midnight Groove",
+            artist = "Kene",
+            album = "Nights",
+            genre = "Afrobeats",
+            durationMs = 210_000L,
+            albumArtUri = null,
+            formatLabel = "FLAC",
+            mimeType = "audio/flac",
+            sampleRateHz = 96000,
+            bitrateKbps = 2100,
+            isLossless = true,
+            isOfflineAvailable = true,
+            isFavorite = true,
+            lastPlayedAt = null,
+            playCount = 3,
+            dateAdded = 1_700_000_000L,
+            folderPath = "Music/HiRes",
+            moodTag = MuzikMood.BOUNCY.id,
+            bpm = 118
+        )
+        val t2DuplicateLowerQuality = t1.copy(
+            id = 2L,
+            uriString = "content://a/2",
+            formatLabel = "MP3",
+            mimeType = "audio/mpeg",
+            sampleRateHz = 44100,
+            bitrateKbps = 192,
+            isLossless = false,
+            isFavorite = false,
+            folderPath = "Downloads"
+        )
+        val t3Chill = t1.copy(
+            id = 3L,
+            uriString = "content://a/3",
+            title = "Rainy Window",
+            durationMs = 195_000L,
+            isLossless = false,
+            isFavorite = false,
+            playCount = 0,
+            folderPath = "Music/Chill",
+            moodTag = MuzikMood.SAD.id,
+            bpm = 82
+        )
+
+        val rule = SmartPlaylistRule(
+            id = 10L,
+            name = "Bouncy Lossless",
+            moodFilter = MuzikMood.BOUNCY.id,
+            minBpm = 110,
+            losslessOnly = true
+        )
+        val matched = SmartPlaylistEngine.evaluateRule(rule, listOf(t1, t2DuplicateLowerQuality, t3Chill))
+        assertEquals(listOf(1L), matched.map { it.id })
+
+        val dupes = SmartPlaylistEngine.findDuplicateGroups(listOf(t1, t2DuplicateLowerQuality, t3Chill))
+        assertEquals(1, dupes.size)
+        assertEquals(1L, dupes.first().bestTrack.id)
+        assertEquals(listOf(2L), dupes.first().duplicateTracks.map { it.id })
+
+        val folders = SmartPlaylistEngine.computeFolderSummaries(
+            listOf(t1, t2DuplicateLowerQuality, t3Chill),
+            excludedFolders = setOf("Downloads")
+        )
+        assertTrue(folders.first { it.folderPath == "Downloads" }.isExcluded)
+        assertFalse(folders.first { it.folderPath == "Music/HiRes" }.isExcluded)
+    }
+
+    @Test
+    fun audioTrimmerAppliesFadesAndResamplesTo22k() {
+        val pcm = ShortArray(4410) { 10_000.toShort() }
+        AudioTrimmerEngine.applyFadesInPlace(pcm, sampleRate = 44100, fadeInMs = 20, fadeOutMs = 20)
+        assertEquals(0.toShort(), pcm.first())
+        assertEquals(0.toShort(), pcm.last())
+        assertEquals(10_000.toShort(), pcm[pcm.size / 2])
+
+        val resampled = AudioTrimmerEngine.resampleTo22k(pcm, sourceRate = 44100)
+        assertEquals(2205, resampled.size)
     }
 
     @Test

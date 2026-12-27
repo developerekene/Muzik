@@ -27,6 +27,21 @@ data object ListeningStatsRoute
 data object ListenTogetherRoute
 
 @Serializable
+data object MoodsRoute
+
+@Serializable
+data object LibraryHygieneRoute
+
+@Serializable
+data object PartyDjRoute
+
+@Serializable
+data object BackupRestoreRoute
+
+@Serializable
+data class AudioTrimmerRoute(val trackId: Long)
+
+@Serializable
 data class CollectionDetailRoute(
     val title: String,
     val subtitle: String,

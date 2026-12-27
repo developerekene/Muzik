@@ -37,4 +37,6 @@
     <string name="import_audio_files">Import Audio Files</string>
     <string name="nav_stats">Muzik Replay</string>
     <string name="nav_listen_together">Listen Together</string>
+    <string name="widget_player_description">Control offline playback directly from your home screen</string>
+    <string name="widget_quick_description">One-tap shortcuts for Moods, AI Smart DJ, and Generate Music</string>
 </resources>

@@ -81,6 +81,8 @@ import com.devekene.muzik.ai.StudioMixSettings
 import com.devekene.muzik.ai.StudioSoundPad
 import com.devekene.muzik.data.model.AudioTrack
 import com.devekene.muzik.data.model.MasteringProfile
+import com.devekene.muzik.ui.components.StudioSavedDraftsCard
+import com.devekene.muzik.ui.components.StudioSequencerCard
 import com.devekene.muzik.ui.viewmodel.AiStudioGenerationState
 import com.devekene.muzik.ui.viewmodel.AiStudioViewModel
 import java.util.Locale
@@ -108,6 +110,7 @@ fun AiStudioScreen(
     val voiceAmplitude by aiStudioViewModel.voiceAmplitude.collectAsStateWithLifecycle()
     val voiceDurationMs by aiStudioViewModel.voiceDurationMs.collectAsStateWithLifecycle()
     val hasVoiceRecording by aiStudioViewModel.hasVoiceRecording.collectAsStateWithLifecycle()
+    val voiceTakeCount by aiStudioViewModel.voiceTakeCount.collectAsStateWithLifecycle()
     val isVoicePreviewPlaying by aiStudioViewModel.isVoicePreviewPlaying.collectAsStateWithLifecycle()
     val voiceError by aiStudioViewModel.voiceError.collectAsStateWithLifecycle()
     val isMixPlaying by aiStudioViewModel.isMixPlaying.collectAsStateWithLifecycle()
@@ -116,30 +119,38 @@ fun AiStudioScreen(
     val selectedStyle by aiStudioViewModel.selectedStyle.collectAsStateWithLifecycle()
     val bpm by aiStudioViewModel.bpm.collectAsStateWithLifecycle()
     val selectedPads by aiStudioViewModel.selectedPads.collectAsStateWithLifecycle()
+    val kickSteps by aiStudioViewModel.kickSteps.collectAsStateWithLifecycle()
+    val snareSteps by aiStudioViewModel.snareSteps.collectAsStateWithLifecycle()
+    val hiHatSteps by aiStudioViewModel.hiHatSteps.collectAsStateWithLifecycle()
+    val chordSteps by aiStudioViewModel.chordSteps.collectAsStateWithLifecycle()
+    val sampledLoopName by aiStudioViewModel.sampledLoopName.collectAsStateWithLifecycle()
+    val savedDrafts by aiStudioViewModel.savedDrafts.collectAsStateWithLifecycle()
     val mixSettings by aiStudioViewModel.mixSettings.collectAsStateWithLifecycle()
     val exportFormat by aiStudioViewModel.selectedExportFormat.collectAsStateWithLifecycle()
     val generationState by aiStudioViewModel.generationState.collectAsStateWithLifecycle()
 
     var micPermissionDenied by remember { mutableStateOf(false) }
+    var pendingOverdub by remember { mutableStateOf(false) }
 
     val recordPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
             micPermissionDenied = false
-            aiStudioViewModel.startVoiceRecording()
+            aiStudioViewModel.startVoiceRecording(overdub = pendingOverdub)
         } else {
             micPermissionDenied = true
             onStatusMessage("Microphone permission is needed to record your voice.")
         }
     }
 
-    fun handleRecordToggle() {
+    fun handleRecordToggle(overdub: Boolean = false) {
+        pendingOverdub = overdub
         if (isRecordingVoice) {
             aiStudioViewModel.stopVoiceRecording()
         } else if (aiStudioViewModel.hasRecordPermission()) {
             micPermissionDenied = false
-            aiStudioViewModel.startVoiceRecording()
+            aiStudioViewModel.startVoiceRecording(overdub = overdub)
         } else {
             recordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -263,7 +274,7 @@ fun AiStudioScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Button(
-                            onClick = ::handleRecordToggle,
+                            onClick = { handleRecordToggle(overdub = false) },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (isRecordingVoice) {
                                     MaterialTheme.colorScheme.error
@@ -286,13 +297,23 @@ fun AiStudioScreen(
                             Text(
                                 text = when {
                                     isRecordingVoice -> "Stop Recording"
-                                    hasVoiceRecording -> "Re-record"
+                                    hasVoiceRecording -> "New Take"
                                     else -> "Record Voice"
                                 }
                             )
                         }
 
                         if (hasVoiceRecording && !isRecordingVoice) {
+                            OutlinedButton(
+                                onClick = { handleRecordToggle(overdub = true) },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("ai_overdub_voice_button")
+                            ) {
+                                Text(if (voiceTakeCount > 1) "Overdub (${voiceTakeCount})" else "Overdub")
+                            }
+
                             FilledTonalButton(
                                 onClick = aiStudioViewModel::toggleVoicePreview,
                                 shape = RoundedCornerShape(16.dp),
@@ -304,8 +325,6 @@ fun AiStudioScreen(
                                     imageVector = if (isVoicePreviewPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                                     contentDescription = "Preview voice take"
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(if (isVoicePreviewPlaying) "Stop" else "Listen")
                             }
 
                             IconButton(
@@ -395,6 +414,22 @@ fun AiStudioScreen(
                     }
                 }
             }
+        }
+
+        // 2b. Interactive 16-Step Beat Sequencer & Tap Tempo
+        item {
+            StudioSequencerCard(
+                kickSteps = kickSteps,
+                snareSteps = snareSteps,
+                hiHatSteps = hiHatSteps,
+                chordSteps = chordSteps,
+                bpm = bpm,
+                sampledLoopName = sampledLoopName,
+                onToggleStep = aiStudioViewModel::toggleSequencerStep,
+                onResetPattern = aiStudioViewModel::resetSequencerPattern,
+                onTapTempo = aiStudioViewModel::tapTempo,
+                onClearSampledLoop = aiStudioViewModel::clearSampledLoop
+            )
         }
 
         // 3. Creative Direction + Generate CTA
@@ -809,6 +844,16 @@ fun AiStudioScreen(
                     }
                 }
             }
+        }
+
+        // 5. Saved Draft Projects
+        item {
+            StudioSavedDraftsCard(
+                drafts = savedDrafts,
+                onSaveCurrentDraft = { aiStudioViewModel.saveCurrentDraft(onStatusMessage) },
+                onLoadDraft = { draft -> aiStudioViewModel.loadDraft(draft, onStatusMessage) },
+                onDeleteDraft = aiStudioViewModel::deleteDraft
+            )
         }
     }
 }

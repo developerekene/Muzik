@@ -61,10 +61,15 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Mood
+import androidx.compose.ui.graphics.Color
 import com.devekene.muzik.R
 import com.devekene.muzik.data.model.AudioTrack
 import com.devekene.muzik.data.model.BluetoothSyncState
 import com.devekene.muzik.data.model.CategoryGroup
+import com.devekene.muzik.data.model.MuzikMood
 import com.devekene.muzik.data.model.PlayerState
 import com.devekene.muzik.data.model.PlaylistSummary
 import com.devekene.muzik.ui.components.ArtworkImage
@@ -97,6 +102,12 @@ fun HomeScreen(
     onOpenSmartDj: () -> Unit,
     onOpenReplayStats: () -> Unit,
     onOpenListenTogether: () -> Unit,
+    onOpenMoods: () -> Unit = {},
+    onPlayRandomMood: (MuzikMood) -> Unit = {},
+    onOpenPartyDj: () -> Unit = {},
+    onOpenLibraryHygiene: () -> Unit = {},
+    onEditTags: (AudioTrack) -> Unit = {},
+    onTrimTrack: (AudioTrack) -> Unit = {},
     onPlayTrack: (AudioTrack, List<AudioTrack>) -> Unit,
     onShuffleAll: () -> Unit,
     onToggleFavorite: (AudioTrack) -> Unit,
@@ -202,6 +213,42 @@ fun HomeScreen(
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    item {
+                        AssistChip(
+                            onClick = onOpenMoods,
+                            label = { Text("Moods") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Mood,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            ),
+                            modifier = Modifier.testTag("quick_access_moods")
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = onOpenPartyDj,
+                            label = { Text("Party DJ") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Album,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ),
+                            modifier = Modifier.testTag("quick_access_party_dj")
+                        )
+                    }
                     item {
                         AssistChip(
                             onClick = onOpenPlaylistsTab,
@@ -324,6 +371,23 @@ fun HomeScreen(
                             )
                         )
                     }
+                    item {
+                        AssistChip(
+                            onClick = onOpenLibraryHygiene,
+                            label = { Text("Folders & Clean") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.CleaningServices,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ),
+                            modifier = Modifier.testTag("quick_access_hygiene")
+                        )
+                    }
                 }
             }
         }
@@ -417,7 +481,9 @@ fun HomeScreen(
                             onToggleFavorite = { onToggleFavorite(track) },
                             onAddToQueue = { onAddToQueue(track) },
                             onAddToPlaylist = { onAddToPlaylist(track) },
-                            onShowDetails = { onShowTrackDetails(track) }
+                            onShowDetails = { onShowTrackDetails(track) },
+                            onEditTags = { onEditTags(track) },
+                            onTrimTrack = { onTrimTrack(track) }
                         )
                     }
                 }
@@ -558,6 +624,54 @@ fun HomeScreen(
                 }
             }
 
+            // Moods — Tap a Mood to Play a Random Song
+            item {
+                SectionHeader(
+                    title = "Play By Mood",
+                    actionLabel = "All Moods",
+                    onAction = onOpenMoods
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(MuzikMood.entries, key = { it.id }) { mood ->
+                        val count = allTracks.count { it.resolvedMood == mood }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(mood.accentHex).copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, Color(mood.accentHex).copy(alpha = 0.42f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onPlayRandomMood(mood) }
+                                .testTag("home_mood_${mood.id}")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = moodIcon(mood),
+                                    contentDescription = null,
+                                    tint = Color(mood.accentHex),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = mood.label,
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        text = if (count > 0) "$count songs • Tap to play" else "Tap Moods to scan",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Recently Played Horizontal Strip
             if (recentlyPlayed.isNotEmpty()) {
                 item {
@@ -657,7 +771,9 @@ fun HomeScreen(
                         onToggleFavorite = { onToggleFavorite(track) },
                         onAddToQueue = { onAddToQueue(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) },
-                        onShowDetails = { onShowTrackDetails(track) }
+                        onShowDetails = { onShowTrackDetails(track) },
+                        onEditTags = { onEditTags(track) },
+                        onTrimTrack = { onTrimTrack(track) }
                     )
                 }
             }
@@ -703,7 +819,7 @@ private fun RecentTrackCard(
         Column(modifier = Modifier.padding(10.dp)) {
             Box {
                 ArtworkImage(
-                    artUri = track.albumArtUri,
+                    artUri = track.effectiveAlbumArtUri,
                     contentDescription = track.title,
                     modifier = Modifier
                         .fillMaxWidth()

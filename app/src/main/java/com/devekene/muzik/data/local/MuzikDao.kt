@@ -46,11 +46,45 @@ interface MuzikDao {
     @Query("UPDATE tracks SET rememberPosition = :remember WHERE id = :trackId")
     suspend fun setRememberPosition(trackId: Long, remember: Boolean)
 
+    @Query("UPDATE tracks SET moodTag = :moodTag, bpm = :bpm WHERE id = :trackId")
+    suspend fun updateTrackMoodAndBpm(trackId: Long, moodTag: String, bpm: Int)
+
+    @Query(
+        """
+        UPDATE tracks
+        SET title = :title,
+            artist = :artist,
+            album = :album,
+            genre = :genre,
+            moodTag = :moodTag,
+            bpm = :bpm,
+            trackYear = :trackYear,
+            trackNumber = :trackNumber,
+            customAlbumArtUri = :customAlbumArtUri
+        WHERE id = :trackId
+        """
+    )
+    suspend fun updateTrackMetadata(
+        trackId: Long,
+        title: String,
+        artist: String,
+        album: String,
+        genre: String,
+        moodTag: String,
+        bpm: Int,
+        trackYear: Int,
+        trackNumber: Int,
+        customAlbumArtUri: String?
+    )
+
     @Query("DELETE FROM tracks WHERE id = :trackId")
     suspend fun deleteTrack(trackId: Long)
 
     @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
     fun observePlaylists(): Flow<List<PlaylistEntity>>
+
+    @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
+    suspend fun getAllPlaylistsSnapshot(): List<PlaylistEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylist(playlist: PlaylistEntity): Long
@@ -63,6 +97,9 @@ interface MuzikDao {
 
     @Query("SELECT * FROM playlist_tracks")
     fun observeAllPlaylistCrossRefs(): Flow<List<PlaylistTrackCrossRef>>
+
+    @Query("SELECT * FROM playlist_tracks")
+    suspend fun getAllPlaylistCrossRefsSnapshot(): List<PlaylistTrackCrossRef>
 
     @Query(
         """
@@ -98,6 +135,9 @@ interface MuzikDao {
     @Query("SELECT * FROM eq_presets ORDER BY isBuiltIn DESC, id ASC")
     fun observeEqPresets(): Flow<List<EqPresetEntity>>
 
+    @Query("SELECT * FROM eq_presets ORDER BY isBuiltIn DESC, id ASC")
+    suspend fun getAllEqPresetsSnapshot(): List<EqPresetEntity>
+
     @Query("SELECT COUNT(*) FROM eq_presets")
     suspend fun getEqPresetCount(): Int
 
@@ -114,6 +154,9 @@ interface MuzikDao {
     @Query("SELECT * FROM bluetooth_device_profiles ORDER BY updatedAt DESC")
     fun observeBluetoothProfiles(): Flow<List<BluetoothDeviceProfileEntity>>
 
+    @Query("SELECT * FROM bluetooth_device_profiles ORDER BY updatedAt DESC")
+    suspend fun getAllBluetoothProfilesSnapshot(): List<BluetoothDeviceProfileEntity>
+
     @Query("SELECT * FROM bluetooth_device_profiles WHERE deviceKey = :deviceKey LIMIT 1")
     suspend fun getBluetoothProfile(deviceKey: String): BluetoothDeviceProfileEntity?
 
@@ -127,6 +170,9 @@ interface MuzikDao {
     @Query("SELECT * FROM track_lyrics WHERE trackId = :trackId LIMIT 1")
     fun observeLyricsForTrack(trackId: Long): Flow<TrackLyricsEntity?>
 
+    @Query("SELECT * FROM track_lyrics")
+    suspend fun getAllLyricsSnapshot(): List<TrackLyricsEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTrackLyrics(lyrics: TrackLyricsEntity)
 
@@ -136,6 +182,9 @@ interface MuzikDao {
     // Track Bookmarks
     @Query("SELECT * FROM track_bookmarks WHERE trackId = :trackId ORDER BY positionMs ASC")
     fun observeBookmarksForTrack(trackId: Long): Flow<List<TrackBookmarkEntity>>
+
+    @Query("SELECT * FROM track_bookmarks ORDER BY trackId ASC, positionMs ASC")
+    suspend fun getAllBookmarksSnapshot(): List<TrackBookmarkEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBookmark(bookmark: TrackBookmarkEntity): Long
@@ -149,4 +198,33 @@ interface MuzikDao {
 
     @Query("SELECT * FROM listening_sessions ORDER BY timestamp DESC")
     fun observeAllListeningSessions(): Flow<List<ListeningSessionEntity>>
+
+    @Query("SELECT * FROM listening_sessions ORDER BY timestamp DESC")
+    suspend fun getAllListeningSessionsSnapshot(): List<ListeningSessionEntity>
+
+    // Smart Dynamic Playlists
+    @Query("SELECT * FROM smart_playlist_rules ORDER BY createdAt DESC")
+    fun observeSmartPlaylistRules(): Flow<List<SmartPlaylistRuleEntity>>
+
+    @Query("SELECT * FROM smart_playlist_rules ORDER BY createdAt DESC")
+    suspend fun getAllSmartPlaylistRulesSnapshot(): List<SmartPlaylistRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSmartPlaylistRule(rule: SmartPlaylistRuleEntity): Long
+
+    @Query("DELETE FROM smart_playlist_rules WHERE id = :ruleId")
+    suspend fun deleteSmartPlaylistRule(ruleId: Long)
+
+    // Generate Music Draft Projects
+    @Query("SELECT * FROM studio_draft_projects ORDER BY updatedAt DESC")
+    fun observeStudioDrafts(): Flow<List<StudioDraftProjectEntity>>
+
+    @Query("SELECT * FROM studio_draft_projects ORDER BY updatedAt DESC")
+    suspend fun getAllStudioDraftsSnapshot(): List<StudioDraftProjectEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertStudioDraft(draft: StudioDraftProjectEntity): Long
+
+    @Query("DELETE FROM studio_draft_projects WHERE id = :draftId")
+    suspend fun deleteStudioDraft(draftId: Long)
 }
