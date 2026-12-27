@@ -5,13 +5,20 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import androidx.compose.runtime.Immutable
 import com.devekene.muzik.data.model.AudioTrack as MuzikAudioTrack
+import com.devekene.muzik.data.model.MasteringProfile
 import com.devekene.muzik.data.repository.MuzikRepository
+import com.devekene.muzik.playback.LrcParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,6 +34,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sin
@@ -50,10 +58,65 @@ enum class StudioSoundPad(
     AMBIENT_PAD("pad", "Ambient Pad", "Lush atmospheric stereo bed", 57)
 }
 
+enum class StudioExportFormat(val label: String, val extension: String, val mimeType: String) {
+    WAV("WAV Lossless", "wav", "audio/wav"),
+    M4A("M4A (AAC)", "m4a", "audio/mp4"),
+    STEMS("4 Stems (WAV)", "wav", "audio/wav")
+}
+
+@Immutable
+data class StudioMixSettings(
+    val voiceGain: Float = 1.0f,
+    val chordsGain: Float = 1.0f,
+    val bassGain: Float = 1.0f,
+    val drumsGain: Float = 1.0f,
+    val voiceMuted: Boolean = false,
+    val chordsMuted: Boolean = false,
+    val bassMuted: Boolean = false,
+    val drumsMuted: Boolean = false,
+    val soloTrack: String? = null,
+    val vocalReverb: Float = 0.28f,
+    val vocalPitchWarmth: Float = 0.35f,
+    val masteringProfile: MasteringProfile = MasteringProfile.STUDIO_REFERENCE
+) {
+    fun effectiveGain(trackKey: String): Float {
+        if (soloTrack != null) {
+            return if (soloTrack == trackKey) rawGain(trackKey) else 0f
+        }
+        return if (isMuted(trackKey)) 0f else rawGain(trackKey)
+    }
+
+    private fun rawGain(trackKey: String): Float = when (trackKey) {
+        "voice" -> voiceGain
+        "chords" -> chordsGain
+        "bass" -> bassGain
+        "drums" -> drumsGain
+        else -> 1f
+    }
+
+    private fun isMuted(trackKey: String): Boolean = when (trackKey) {
+        "voice" -> voiceMuted
+        "chords" -> chordsMuted
+        "bass" -> bassMuted
+        "drums" -> drumsMuted
+        else -> false
+    }
+}
+
+class StudioStemTracks(
+    val totalSamples: Int,
+    val voice: DoubleArray,
+    val chords: DoubleArray,
+    val bass: DoubleArray,
+    val drums: DoubleArray,
+    val hasVoice: Boolean
+)
+
 data class ExportedAudioResult(
     val displayLocation: String,
     val contentUri: Uri,
-    val libraryTrack: MuzikAudioTrack
+    val libraryTrack: MuzikAudioTrack,
+    val exportedStemCount: Int = 0
 )
 
 fun midiToFrequencyHz(midiNote: Int): Double {
@@ -179,11 +242,11 @@ class AudioSynthEngine {
         }
     }
 
-    fun renderMixPcm16(
+    fun synthesizeStemTracks(
         blueprint: AiSongBlueprint,
         selectedPads: Set<StudioSoundPad>,
         voicePcm22k: ShortArray?
-    ): ShortArray {
+    ): StudioStemTracks {
         val activePads = selectedPads.ifEmpty {
             setOf(StudioSoundPad.WARM_RHODES, StudioSoundPad.LOFI_KIT)
         }
@@ -191,15 +254,19 @@ class AudioSynthEngine {
         val bpm = blueprint.bpm.coerceIn(65, 160)
         val secondsPerBeat = 60.0 / bpm
         val stepDurationSec = secondsPerBeat / 4.0
-        val totalBeats = 32 // 8 bars of 4/4
-        val totalSteps = totalBeats * 4 // 128 sixteenth-note steps
+        val totalBeats = 32
+        val totalSteps = totalBeats * 4
         val baseInstrumentalSamples = (totalSteps * stepDurationSec * STUDIO_MIX_SAMPLE_RATE).toInt()
         val upsampledVoice = voicePcm22k?.let { upsample22kTo44k(it) }
         val totalSamples = maxOf(baseInstrumentalSamples, upsampledVoice?.size ?: 0)
 
-        val mix = DoubleArray(totalSamples)
+        val voiceBuf = DoubleArray(totalSamples)
+        val chordsBuf = DoubleArray(totalSamples)
+        val bassBuf = DoubleArray(totalSamples)
+        val drumsBuf = DoubleArray(totalSamples)
+
         val samplesPerStep = (stepDurationSec * STUDIO_MIX_SAMPLE_RATE).toInt().coerceAtLeast(1)
-        val samplesPerChord = samplesPerStep * 16 // 1 bar per chord
+        val samplesPerChord = samplesPerStep * 16
         val rng = Random(blueprint.title.hashCode())
 
         val useChords = activePads.contains(StudioSoundPad.WARM_RHODES) ||
@@ -214,7 +281,7 @@ class AudioSynthEngine {
         val chords = blueprint.chordMidiNotes.ifEmpty { listOf(48, 53, 55, 51) }
         val melody = blueprint.melodyMidiNotes.ifEmpty { List(16) { 0 } }
 
-        // 1. Chord progression layer
+        // 1. Chords layer
         if (useChords) {
             val isAmbient = activePads.contains(StudioSoundPad.AMBIENT_PAD)
             var cursor = 0
@@ -237,14 +304,14 @@ class AudioSynthEngine {
                     for (f in triad) {
                         v += sin(2 * PI * f * t)
                     }
-                    mix[cursor + i] += v * env * 0.11
+                    chordsBuf[cursor + i] += v * env * 0.11
                 }
                 cursor += samplesPerChord
                 chordIndex++
             }
         }
 
-        // 2. Step sequencer for Drums + 808 Bass + Melody
+        // 2. Drums + Bass + Lead Melody
         for (step in 0 until totalSteps) {
             val stepStart = step * samplesPerStep
             if (stepStart >= totalSamples) break
@@ -252,7 +319,6 @@ class AudioSynthEngine {
             val chordIdx = (step / 16) % chords.size
             val rootBassMidi = (chords[chordIdx] - 12).coerceIn(28, 48)
 
-            // Kick + 808 Sub
             if (useDrums && blueprint.kickSteps[patternIdx] == 1) {
                 val kickLen = minOf((STUDIO_MIX_SAMPLE_RATE * 0.42).toInt(), totalSamples - stepStart)
                 val bassFreq = midiToFrequencyHz(rootBassMidi)
@@ -260,11 +326,10 @@ class AudioSynthEngine {
                     val t = i.toDouble() / STUDIO_MIX_SAMPLE_RATE
                     val kickEnv = exp(-t * 11.5) * (1.0 - exp(-t * 180.0))
                     val sweepFreq = 45.0 + 95.0 * exp(-t * 36.0)
-                    val kickSample = sin(2 * PI * sweepFreq * t) * kickEnv * 0.42
-                    val subSample = if (useBass) {
-                        sin(2 * PI * bassFreq * t) * exp(-t * 4.5) * 0.24
-                    } else 0.0
-                    mix[stepStart + i] += kickSample + subSample
+                    drumsBuf[stepStart + i] += sin(2 * PI * sweepFreq * t) * kickEnv * 0.42
+                    if (useBass) {
+                        bassBuf[stepStart + i] += sin(2 * PI * bassFreq * t) * exp(-t * 4.5) * 0.28
+                    }
                 }
             } else if (useBass && patternIdx == 0) {
                 val bassLen = minOf(samplesPerStep * 4, totalSamples - stepStart)
@@ -272,11 +337,10 @@ class AudioSynthEngine {
                 for (i in 0 until bassLen) {
                     val t = i.toDouble() / STUDIO_MIX_SAMPLE_RATE
                     val env = exp(-t * 3.8) * (1.0 - exp(-t * 120.0))
-                    mix[stepStart + i] += sin(2 * PI * bassFreq * t) * env * 0.28
+                    bassBuf[stepStart + i] += sin(2 * PI * bassFreq * t) * env * 0.30
                 }
             }
 
-            // Snare
             if (useDrums && blueprint.snareSteps[patternIdx] == 1) {
                 val snareLen = minOf((STUDIO_MIX_SAMPLE_RATE * 0.22).toInt(), totalSamples - stepStart)
                 for (i in 0 until snareLen) {
@@ -284,11 +348,10 @@ class AudioSynthEngine {
                     val env = exp(-t * 20.0)
                     val noise = rng.nextDouble(-1.0, 1.0)
                     val body = sin(2 * PI * 185.0 * t) * exp(-t * 28.0)
-                    mix[stepStart + i] += (noise * 0.55 + body * 0.45) * env * 0.26
+                    drumsBuf[stepStart + i] += (noise * 0.55 + body * 0.45) * env * 0.26
                 }
             }
 
-            // Hi-hat
             if (useDrums && blueprint.hiHatSteps[patternIdx] == 1) {
                 val hatLen = minOf((STUDIO_MIX_SAMPLE_RATE * 0.075).toInt(), totalSamples - stepStart)
                 var prev = 0.0
@@ -298,11 +361,10 @@ class AudioSynthEngine {
                     val white = rng.nextDouble(-1.0, 1.0)
                     val highPassed = white - prev
                     prev = white * 0.85
-                    mix[stepStart + i] += highPassed * env * 0.14
+                    drumsBuf[stepStart + i] += highPassed * env * 0.14
                 }
             }
 
-            // Melody note
             val note = melody[patternIdx]
             if (useLead && note > 0) {
                 val noteLen = minOf((samplesPerStep * 1.7).toInt(), totalSamples - stepStart)
@@ -315,41 +377,124 @@ class AudioSynthEngine {
                     val tone = sin(2 * PI * f * t) +
                         0.32 * sin(2 * PI * f * 2.0 * t) * exp(-t * 6.0) +
                         0.12 * sin(2 * PI * f * 3.0 * t) * exp(-t * 10.0)
-                    mix[stepStart + i] += tone * attack * decay * 0.22
+                    chordsBuf[stepStart + i] += tone * attack * decay * 0.22
                 }
             }
         }
 
-        // 3. Mix recorded vocal track if available (normalized so it sits cleanly on top)
-        if (upsampledVoice != null && upsampledVoice.isNotEmpty()) {
-            val peak = upsampledVoice.maxOfOrNull { kotlin.math.abs(it.toInt()) }?.coerceAtLeast(1) ?: 1
-            val voiceGain = (0.78 * Short.MAX_VALUE / peak.toDouble()).coerceAtMost(2.5)
-            val delaySamples = (STUDIO_MIX_SAMPLE_RATE * 0.18).toInt()
+        // 3. Normalized Voice stem
+        val hasVoice = upsampledVoice != null && upsampledVoice.isNotEmpty()
+        if (hasVoice && upsampledVoice != null) {
+            val peak = upsampledVoice.maxOfOrNull { abs(it.toInt()) }?.coerceAtLeast(1) ?: 1
+            val norm = (0.76 * Short.MAX_VALUE / peak.toDouble()).coerceAtMost(2.5)
             for (i in upsampledVoice.indices) {
-                val dry = (upsampledVoice[i].toDouble() / Short.MAX_VALUE) * voiceGain
-                val echo = if (i >= delaySamples) {
-                    (upsampledVoice[i - delaySamples].toDouble() / Short.MAX_VALUE) * voiceGain * 0.20
-                } else 0.0
-                mix[i] = mix[i] * 0.78 + dry + echo
+                voiceBuf[i] = (upsampledVoice[i].toDouble() / Short.MAX_VALUE) * norm
             }
         }
 
-        return ShortArray(totalSamples) { i ->
-            val limited = tanh(mix[i] * 1.15)
+        return StudioStemTracks(
+            totalSamples = totalSamples,
+            voice = voiceBuf,
+            chords = chordsBuf,
+            bass = bassBuf,
+            drums = drumsBuf,
+            hasVoice = hasVoice
+        )
+    }
+
+    fun renderStemsToPcm16(
+        stems: StudioStemTracks,
+        settings: StudioMixSettings = StudioMixSettings()
+    ): ShortArray {
+        val total = stems.totalSamples
+        val mix = DoubleArray(total)
+
+        val vGain = settings.effectiveGain("voice").toDouble()
+        val cGain = settings.effectiveGain("chords").toDouble()
+        val bGain = settings.effectiveGain("bass").toDouble()
+        val dGain = settings.effectiveGain("drums").toDouble()
+
+        val reverbAmt = settings.vocalReverb.coerceIn(0f, 1f).toDouble()
+        val warmthAmt = settings.vocalPitchWarmth.coerceIn(0f, 1f).toDouble()
+
+        // Multi-tap room reverb delays for vocal polish
+        val tap1 = (STUDIO_MIX_SAMPLE_RATE * 0.043).toInt()
+        val tap2 = (STUDIO_MIX_SAMPLE_RATE * 0.091).toInt()
+        val tap3 = (STUDIO_MIX_SAMPLE_RATE * 0.157).toInt()
+        val tap4 = (STUDIO_MIX_SAMPLE_RATE * 0.223).toInt()
+
+        var prevVoice = 0.0
+        var voiceLp = 0.0
+        var masterLow = 0.0
+        var masterPrev = 0.0
+        val duckFactor = if (stems.hasVoice && vGain > 0.05) 0.82 else 1.0
+
+        for (i in 0 until total) {
+            val inst = (stems.chords[i] * cGain + stems.bass[i] * bGain + stems.drums[i] * dGain) * duckFactor
+            var vocal = 0.0
+            if (stems.hasVoice && vGain > 0.001) {
+                val dry = stems.voice[i]
+                // Pitch polish / harmonic warmth + subtle high presence
+                voiceLp = voiceLp * 0.92 + dry * 0.08
+                val presence = dry - prevVoice
+                prevVoice = dry
+                val polished = dry + (tanh(dry * 1.6) * 0.24 + voiceLp * 0.18 + presence * 0.12) * warmthAmt
+
+                // 4-tap algorithmic vocal reverb
+                val rev = if (reverbAmt > 0.01) {
+                    val r1 = if (i >= tap1) stems.voice[i - tap1] * 0.42 else 0.0
+                    val r2 = if (i >= tap2) stems.voice[i - tap2] * 0.30 else 0.0
+                    val r3 = if (i >= tap3) stems.voice[i - tap3] * 0.20 else 0.0
+                    val r4 = if (i >= tap4) stems.voice[i - tap4] * 0.12 else 0.0
+                    (r1 + r2 + r3 + r4) * reverbAmt
+                } else 0.0
+
+                vocal = (polished + rev) * vGain
+            }
+
+            var sample = inst + vocal
+
+            // Mastering stage
+            sample = when (settings.masteringProfile) {
+                MasteringProfile.OFF -> sample
+                MasteringProfile.STUDIO_REFERENCE -> {
+                    val air = sample - masterPrev
+                    tanh((sample * 1.08 + air * 0.12))
+                }
+                MasteringProfile.WARM_ANALOG -> {
+                    masterLow = masterLow * 0.96 + sample * 0.04
+                    tanh((sample + masterLow * 0.22) * 1.28) * 0.94
+                }
+                MasteringProfile.CLUB_PUNCH -> {
+                    masterLow = masterLow * 0.96 + sample * 0.04
+                    val air = sample - masterPrev
+                    tanh((sample + masterLow * 0.36 + air * 0.10) * 1.22) * 0.96
+                }
+            }
+            masterPrev = sample
+            mix[i] = sample
+        }
+
+        return ShortArray(total) { i ->
+            val limited = tanh(mix[i] * 1.12)
             (limited * Short.MAX_VALUE * 0.92).toInt()
                 .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                 .toShort()
         }
     }
 
-    suspend fun synthesizeMixToWav(
+    fun renderMixPcm16(
         blueprint: AiSongBlueprint,
         selectedPads: Set<StudioSoundPad>,
         voicePcm22k: ShortArray?,
-        outputFile: File
-    ): Long = withContext(Dispatchers.IO) {
+        mixSettings: StudioMixSettings = StudioMixSettings()
+    ): ShortArray {
+        val stems = synthesizeStemTracks(blueprint, selectedPads, voicePcm22k)
+        return renderStemsToPcm16(stems, mixSettings)
+    }
+
+    suspend fun writePcm16ToWav(pcm16: ShortArray, outputFile: File): Long = withContext(Dispatchers.IO) {
         outputFile.parentFile?.mkdirs()
-        val pcm16 = renderMixPcm16(blueprint, selectedPads, voicePcm22k)
         val pcmBytes = shortsToLittleEndianBytes(pcm16)
         val header = buildWavHeader(
             pcmDataSizeBytes = pcmBytes.size,
@@ -362,6 +507,28 @@ class AudioSynthEngine {
             out.write(pcmBytes)
         }
         (pcm16.size * 1000L) / STUDIO_MIX_SAMPLE_RATE
+    }
+
+    suspend fun synthesizeMixToWav(
+        blueprint: AiSongBlueprint,
+        selectedPads: Set<StudioSoundPad>,
+        voicePcm22k: ShortArray?,
+        outputFile: File,
+        mixSettings: StudioMixSettings = StudioMixSettings()
+    ): Pair<StudioStemTracks, Long> = withContext(Dispatchers.IO) {
+        val stems = synthesizeStemTracks(blueprint, selectedPads, voicePcm22k)
+        val pcm16 = renderStemsToPcm16(stems, mixSettings)
+        val durationMs = writePcm16ToWav(pcm16, outputFile)
+        stems to durationMs
+    }
+
+    suspend fun remixStemsToWav(
+        stems: StudioStemTracks,
+        mixSettings: StudioMixSettings,
+        outputFile: File
+    ): Long = withContext(Dispatchers.IO) {
+        val pcm16 = renderStemsToPcm16(stems, mixSettings)
+        writePcm16ToWav(pcm16, outputFile)
     }
 
     fun togglePlayMixWav(wavFile: File) {
@@ -437,40 +604,234 @@ class AudioSynthEngine {
         _isMixPlaying.value = false
     }
 
+    /**
+     * Hardware/OS AAC encoding to .m4a via MediaCodec + MediaMuxer.
+     */
+    private fun encodePcm16ToM4a(pcm16: ShortArray, sampleRate: Int, outFile: File): Boolean {
+        return runCatching {
+            val pcmBytes = shortsToLittleEndianBytes(pcm16)
+            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, 1).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_BIT_RATE, 192_000)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+            }
+            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+
+            val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            var trackIndex = -1
+            var muxerStarted = false
+            val bufferInfo = MediaCodec.BufferInfo()
+            var inputOffset = 0
+            var inputDone = false
+            var outputDone = false
+            var totalSamplesFed = 0L
+
+            try {
+                while (!outputDone) {
+                    if (!inputDone) {
+                        val inIdx = codec.dequeueInputBuffer(10_000)
+                        if (inIdx >= 0) {
+                            val inBuf = codec.getInputBuffer(inIdx)
+                            inBuf?.clear()
+                            val remaining = pcmBytes.size - inputOffset
+                            if (remaining <= 0) {
+                                codec.queueInputBuffer(
+                                    inIdx,
+                                    0,
+                                    0,
+                                    (totalSamplesFed * 1_000_000L) / sampleRate,
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                )
+                                inputDone = true
+                            } else {
+                                val chunk = minOf(remaining, inBuf?.capacity() ?: 4096)
+                                inBuf?.put(pcmBytes, inputOffset, chunk)
+                                val ptsUs = (totalSamplesFed * 1_000_000L) / sampleRate
+                                codec.queueInputBuffer(inIdx, 0, chunk, ptsUs, 0)
+                                inputOffset += chunk
+                                totalSamplesFed += chunk / 2
+                            }
+                        }
+                    }
+
+                    val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000)
+                    when {
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            trackIndex = muxer.addTrack(codec.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                        outIdx >= 0 -> {
+                            val outBuf = codec.getOutputBuffer(outIdx)
+                            if (outBuf != null && bufferInfo.size > 0 && muxerStarted &&
+                                (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+                            ) {
+                                outBuf.position(bufferInfo.offset)
+                                outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                                muxer.writeSampleData(trackIndex, outBuf, bufferInfo)
+                            }
+                            codec.releaseOutputBuffer(outIdx, false)
+                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                outputDone = true
+                            }
+                        }
+                    }
+                }
+            } finally {
+                runCatching { codec.stop() }
+                runCatching { codec.release() }
+                if (muxerStarted) runCatching { muxer.stop() }
+                runCatching { muxer.release() }
+            }
+            outFile.exists() && outFile.length() > 1024L
+        }.getOrElse {
+            Log.w(TAG, "M4A encode unavailable, falling back to WAV", it)
+            false
+        }
+    }
+
     suspend fun exportAndDownloadTrack(
         context: Context,
         repository: MuzikRepository,
         sourceWavFile: File,
+        stems: StudioStemTracks?,
+        mixSettings: StudioMixSettings,
+        exportFormat: StudioExportFormat,
         blueprint: AiSongBlueprint,
         durationMs: Long
     ): ExportedAudioResult = withContext(Dispatchers.IO) {
         val safeName = blueprint.title
             .replace(Regex("[^A-Za-z0-9_\\- ]"), "")
             .trim()
-            .ifBlank { "Muzik_AI_Track" }
+            .ifBlank { "Muzik_Generated_Track" }
             .replace(' ', '_')
-        val fileName = "${safeName}_${System.currentTimeMillis()}.wav"
+        val ts = System.currentTimeMillis()
 
+        // If M4A requested, transcode rendered PCM16 into temp M4A first
+        var fileToExport = sourceWavFile
+        var actualExt = "wav"
+        var actualMime = "audio/wav"
+        var actualFormatLabel = "WAV"
+
+        if (exportFormat == StudioExportFormat.M4A) {
+            val pcm16 = if (stems != null) {
+                renderStemsToPcm16(stems, mixSettings)
+            } else {
+                val raw = sourceWavFile.readBytes()
+                val body = if (raw.size > 44) raw.copyOfRange(44, raw.size) else raw
+                ShortArray(body.size / 2) { idx ->
+                    val lo = body[idx * 2].toInt() and 0xff
+                    val hi = body[idx * 2 + 1].toInt() shl 8
+                    (hi or lo).toShort()
+                }
+            }
+            val m4aTemp = File(context.cacheDir, "${safeName}_$ts.m4a")
+            if (encodePcm16ToM4a(pcm16, STUDIO_MIX_SAMPLE_RATE, m4aTemp)) {
+                fileToExport = m4aTemp
+                actualExt = "m4a"
+                actualMime = "audio/mp4"
+                actualFormatLabel = "M4A"
+            }
+        }
+
+        val fileName = "${safeName}_$ts.$actualExt"
+        val (savedUri, displayLocation) = saveFileToMusicStore(
+            context = context,
+            sourceFile = fileToExport,
+            fileName = fileName,
+            mimeType = actualMime,
+            title = blueprint.title,
+            album = "Generate Music Creations",
+            subFolder = "Muzik Studio",
+            durationMs = durationMs
+        )
+
+        var stemsExported = 0
+        if (exportFormat == StudioExportFormat.STEMS && stems != null) {
+            val stemEntries = buildList {
+                if (stems.hasVoice) add("Vocals" to stems.voice)
+                add("Chords_Melody" to stems.chords)
+                add("Bass" to stems.bass)
+                add("Drums" to stems.drums)
+            }
+            stemEntries.forEach { (stemName, data) ->
+                val pcm = ShortArray(data.size) { idx ->
+                    (tanh(data[idx] * 1.1) * Short.MAX_VALUE * 0.92).toInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                        .toShort()
+                }
+                val tempStem = File(context.cacheDir, "${safeName}_${stemName}_$ts.wav")
+                writePcm16ToWav(pcm, tempStem)
+                saveFileToMusicStore(
+                    context = context,
+                    sourceFile = tempStem,
+                    fileName = "${safeName}_${stemName}_$ts.wav",
+                    mimeType = "audio/wav",
+                    title = "${blueprint.title} ($stemName)",
+                    album = "Muzik Stems",
+                    subFolder = "Muzik Studio/Stems",
+                    durationMs = durationMs
+                )
+                tempStem.delete()
+                stemsExported++
+            }
+        }
+
+        val syncedLrc = LrcParser.buildSyncedLrcFromPlainLyrics(blueprint.lyrics, durationMs)
+        val libraryTrack = repository.addAiGeneratedTrack(
+            uriString = savedUri.toString(),
+            title = blueprint.title,
+            genre = blueprint.style,
+            durationMs = durationMs,
+            formatLabel = actualFormatLabel,
+            mimeType = actualMime,
+            lrcLyrics = syncedLrc.ifBlank { null }
+        )
+
+        ExportedAudioResult(
+            displayLocation = if (stemsExported > 0) {
+                "$displayLocation + $stemsExported stem WAVs"
+            } else {
+                displayLocation
+            },
+            contentUri = savedUri,
+            libraryTrack = libraryTrack,
+            exportedStemCount = stemsExported
+        )
+    }
+
+    private fun saveFileToMusicStore(
+        context: Context,
+        sourceFile: File,
+        fileName: String,
+        mimeType: String,
+        title: String,
+        album: String,
+        subFolder: String,
+        durationMs: Long
+    ): Pair<Uri, String> {
         var savedUri: Uri? = null
-        var displayLocation = "Music/Muzik AI Studio/$fileName"
+        var displayLocation = "Music/$subFolder/$fileName"
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav")
-                put(MediaStore.Audio.Media.TITLE, blueprint.title)
-                put(MediaStore.Audio.Media.ARTIST, "Muzik AI Studio")
-                put(MediaStore.Audio.Media.ALBUM, "AI Studio Creations")
+                put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
+                put(MediaStore.Audio.Media.TITLE, title)
+                put(MediaStore.Audio.Media.ARTIST, "Muzik Studio")
+                put(MediaStore.Audio.Media.ALBUM, album)
                 put(MediaStore.Audio.Media.DURATION, durationMs)
                 put(MediaStore.Audio.Media.IS_MUSIC, 1)
-                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/Muzik AI Studio")
+                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/$subFolder")
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
             val insertedUri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
             if (insertedUri != null) {
                 resolver.openOutputStream(insertedUri)?.use { out ->
-                    sourceWavFile.inputStream().use { input ->
+                    sourceFile.inputStream().use { input ->
                         input.copyTo(out)
                     }
                 }
@@ -484,26 +845,15 @@ class AudioSynthEngine {
         if (savedUri == null) {
             val fallbackDir = File(
                 context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir,
-                "Muzik AI Studio"
+                subFolder
             ).apply { mkdirs() }
             val destFile = File(fallbackDir, fileName)
-            sourceWavFile.copyTo(destFile, overwrite = true)
+            sourceFile.copyTo(destFile, overwrite = true)
             savedUri = Uri.fromFile(destFile)
             displayLocation = destFile.name
         }
 
-        val libraryTrack = repository.addAiGeneratedTrack(
-            uriString = savedUri.toString(),
-            title = blueprint.title,
-            genre = blueprint.style,
-            durationMs = durationMs
-        )
-
-        ExportedAudioResult(
-            displayLocation = displayLocation,
-            contentUri = savedUri,
-            libraryTrack = libraryTrack
-        )
+        return savedUri to displayLocation
     }
 
     private fun upsample22kTo44k(input: ShortArray): ShortArray {

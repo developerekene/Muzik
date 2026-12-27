@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -39,13 +38,14 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,6 +55,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -74,8 +76,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.devekene.muzik.ai.StudioExportFormat
+import com.devekene.muzik.ai.StudioMixSettings
 import com.devekene.muzik.ai.StudioSoundPad
 import com.devekene.muzik.data.model.AudioTrack
+import com.devekene.muzik.data.model.MasteringProfile
 import com.devekene.muzik.ui.viewmodel.AiStudioGenerationState
 import com.devekene.muzik.ui.viewmodel.AiStudioViewModel
 import java.util.Locale
@@ -111,6 +116,8 @@ fun AiStudioScreen(
     val selectedStyle by aiStudioViewModel.selectedStyle.collectAsStateWithLifecycle()
     val bpm by aiStudioViewModel.bpm.collectAsStateWithLifecycle()
     val selectedPads by aiStudioViewModel.selectedPads.collectAsStateWithLifecycle()
+    val mixSettings by aiStudioViewModel.mixSettings.collectAsStateWithLifecycle()
+    val exportFormat by aiStudioViewModel.selectedExportFormat.collectAsStateWithLifecycle()
     val generationState by aiStudioViewModel.generationState.collectAsStateWithLifecycle()
 
     var micPermissionDenied by remember { mutableStateOf(false) }
@@ -168,9 +175,9 @@ fun AiStudioScreen(
                     }
                 }
                 Column {
-                    Text("AI Studio", style = MaterialTheme.typography.headlineMedium)
+                    Text("Generate Music", style = MaterialTheme.typography.headlineMedium)
                     Text(
-                        "Create music with studio sounds, voice recording & AI",
+                        "Compose multi-track songs, blend vocals & export WAV, M4A or stems",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -200,7 +207,8 @@ fun AiStudioScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Mic,
@@ -212,7 +220,7 @@ fun AiStudioScreen(
                                 Text(
                                     text = when {
                                         isRecordingVoice -> "Recording live audio… tap Stop when finished"
-                                        hasVoiceRecording -> "Voice take ready (${formatSec(voiceDurationMs)}) — will mix into your track"
+                                        hasVoiceRecording -> "Voice take ready (${formatSec(voiceDurationMs)}) — editable in 4-track mixer"
                                         else -> "Hum a melody or sing vocals (up to 25s)"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
@@ -244,7 +252,6 @@ fun AiStudioScreen(
                         }
                     }
 
-                    // Live Microphone Level Visualizer
                     VoiceLevelMeter(
                         amplitude = if (isRecordingVoice) voiceAmplitude else if (hasVoiceRecording) 0.25f else 0.06f,
                         isActive = isRecordingVoice
@@ -474,14 +481,14 @@ fun AiStudioScreen(
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            if (isComposing) "Composing Track…" else "Create Track with AI Studio"
+                            if (isComposing) "Generating Track…" else "Generate Music"
                         )
                     }
                 }
             }
         }
 
-        // 4. Generation Status / Output Card
+        // 4. Generation Status / Multi-Track Timeline & Export Card
         item {
             AnimatedVisibility(visible = generationState !is AiStudioGenerationState.Idle) {
                 when (val state = generationState) {
@@ -503,7 +510,7 @@ fun AiStudioScreen(
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(28.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Creating Your Track", style = MaterialTheme.typography.titleMedium)
+                                    Text("Generating Your Track", style = MaterialTheme.typography.titleMedium)
                                     Text(
                                         text = state.statusText,
                                         style = MaterialTheme.typography.bodySmall,
@@ -565,7 +572,7 @@ fun AiStudioScreen(
                                 .testTag("ai_ready_card")
                         ) {
                             Column(
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
                                 modifier = Modifier.padding(18.dp)
                             ) {
                                 Row(
@@ -593,7 +600,7 @@ fun AiStudioScreen(
                                             color = MaterialTheme.colorScheme.tertiaryContainer
                                         ) {
                                             Text(
-                                                text = "Voice + AI Mix",
+                                                text = "4-Track + Voice",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onTertiaryContainer,
                                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -608,6 +615,20 @@ fun AiStudioScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
 
+                                // Multi-Track 4-Layer Timeline & Stem Mixer
+                                MultiTrackMixerSection(
+                                    hasVoice = state.hasVoiceOverlay,
+                                    mixSettings = mixSettings,
+                                    isRemixing = state.isRemixing,
+                                    onGainChange = aiStudioViewModel::updateTrackGain,
+                                    onGainFinished = aiStudioViewModel::applyRemixNow,
+                                    onToggleMute = aiStudioViewModel::toggleTrackMute,
+                                    onToggleSolo = aiStudioViewModel::toggleTrackSolo,
+                                    onReverbChange = aiStudioViewModel::updateVocalReverb,
+                                    onWarmthChange = aiStudioViewModel::updateVocalPitchWarmth,
+                                    onSelectMaster = aiStudioViewModel::selectMasteringProfile
+                                )
+
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -615,7 +636,7 @@ fun AiStudioScreen(
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
                                         Text(
-                                            text = "LYRICS & VOCAL GUIDE",
+                                            text = "LYRICS & AUTO-SYNCED LRC GUIDE",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )
@@ -629,25 +650,61 @@ fun AiStudioScreen(
 
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+                                // Export Format Picker
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "EXPORT FORMAT",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        StudioExportFormat.entries.forEach { fmt ->
+                                            FilterChip(
+                                                selected = exportFormat == fmt,
+                                                onClick = { aiStudioViewModel.selectExportFormat(fmt) },
+                                                label = { Text(fmt.label) },
+                                                modifier = Modifier.testTag("export_format_${fmt.name.lowercase()}")
+                                            )
+                                        }
+                                    }
+                                }
+
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     FilledTonalButton(
                                         onClick = aiStudioViewModel::toggleMixPlayback,
+                                        enabled = !state.isRemixing,
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(48.dp)
                                             .testTag("ai_play_mix_button")
                                     ) {
-                                        Icon(
-                                            imageVector = if (isMixPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(20.dp)
-                                        )
+                                        if (state.isRemixing) {
+                                            CircularProgressIndicator(
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = if (isMixPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(if (isMixPlaying) "Stop" else "Preview Mix")
+                                        Text(
+                                            when {
+                                                state.isRemixing -> "Mixing…"
+                                                isMixPlaying -> "Stop"
+                                                else -> "Preview"
+                                            }
+                                        )
                                     }
 
                                     Button(
@@ -657,7 +714,7 @@ fun AiStudioScreen(
                                                 onStatusMessage = onStatusMessage
                                             )
                                         },
-                                        enabled = !state.isDownloading,
+                                        enabled = !state.isDownloading && !state.isRemixing,
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier
                                             .weight(1f)
@@ -678,7 +735,7 @@ fun AiStudioScreen(
                                             )
                                         }
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(if (state.savedDisplayPath != null) "Save Again" else "Download")
+                                        Text(if (state.savedDisplayPath != null) "Export Again" else "Export")
                                     }
 
                                     IconButton(
@@ -692,9 +749,7 @@ fun AiStudioScreen(
                                                 }
                                             }
                                         },
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .testTag("ai_share_button")
+                                        modifier = Modifier.testTag("ai_share_button")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Share,
@@ -725,7 +780,7 @@ fun AiStudioScreen(
                                                     tint = MaterialTheme.colorScheme.primary
                                                 )
                                                 Text(
-                                                    text = "Saved to ${state.savedDisplayPath ?: "Device Music"}",
+                                                    text = "Saved to ${state.savedDisplayPath ?: "Device Music"} (with synced lyrics)",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis
@@ -734,7 +789,7 @@ fun AiStudioScreen(
                                             Spacer(modifier = Modifier.width(8.dp))
                                             FilledTonalButton(
                                                 onClick = {
-                                                    aiStudioViewModel.toggleMixPlayback().takeIf { isMixPlaying }
+                                                    if (isMixPlaying) aiStudioViewModel.toggleMixPlayback()
                                                     onPlayTrackInPlayer(track)
                                                 }
                                             ) {
@@ -755,6 +810,248 @@ fun AiStudioScreen(
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MultiTrackMixerSection(
+    hasVoice: Boolean,
+    mixSettings: StudioMixSettings,
+    isRemixing: Boolean,
+    onGainChange: (String, Float) -> Unit,
+    onGainFinished: () -> Unit,
+    onToggleMute: (String) -> Unit,
+    onToggleSolo: (String) -> Unit,
+    onReverbChange: (Float) -> Unit,
+    onWarmthChange: (Float) -> Unit,
+    onSelectMaster: (MasteringProfile) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("studio_multitrack_mixer")
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "4-Track Timeline & Mixer",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                }
+                if (isRemixing) {
+                    Text(
+                        text = "Rendering…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            if (hasVoice) {
+                StemTrackLane(
+                    label = "Voice",
+                    gain = mixSettings.voiceGain,
+                    muted = mixSettings.voiceMuted,
+                    solo = mixSettings.soloTrack == "voice",
+                    accent = MaterialTheme.colorScheme.primary,
+                    onGainChange = { onGainChange("voice", it) },
+                    onGainFinished = onGainFinished,
+                    onToggleMute = { onToggleMute("voice") },
+                    onToggleSolo = { onToggleSolo("voice") }
+                )
+            }
+            StemTrackLane(
+                label = "Chords & Lead",
+                gain = mixSettings.chordsGain,
+                muted = mixSettings.chordsMuted,
+                solo = mixSettings.soloTrack == "chords",
+                accent = MaterialTheme.colorScheme.secondary,
+                onGainChange = { onGainChange("chords", it) },
+                onGainFinished = onGainFinished,
+                onToggleMute = { onToggleMute("chords") },
+                onToggleSolo = { onToggleSolo("chords") }
+            )
+            StemTrackLane(
+                label = "Bass 808",
+                gain = mixSettings.bassGain,
+                muted = mixSettings.bassMuted,
+                solo = mixSettings.soloTrack == "bass",
+                accent = MaterialTheme.colorScheme.tertiary,
+                onGainChange = { onGainChange("bass", it) },
+                onGainFinished = onGainFinished,
+                onToggleMute = { onToggleMute("bass") },
+                onToggleSolo = { onToggleSolo("bass") }
+            )
+            StemTrackLane(
+                label = "Drums",
+                gain = mixSettings.drumsGain,
+                muted = mixSettings.drumsMuted,
+                solo = mixSettings.soloTrack == "drums",
+                accent = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
+                onGainChange = { onGainChange("drums", it) },
+                onGainFinished = onGainFinished,
+                onToggleMute = { onToggleMute("drums") },
+                onToggleSolo = { onToggleSolo("drums") }
+            )
+
+            if (hasVoice) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text(
+                    text = "VOCAL FX (REVERB & PITCH POLISH)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Reverb ${(mixSettings.vocalReverb * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                        Slider(
+                            value = mixSettings.vocalReverb,
+                            onValueChange = onReverbChange,
+                            onValueChangeFinished = onGainFinished,
+                            valueRange = 0f..1f
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Pitch Warmth ${(mixSettings.vocalPitchWarmth * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                        Slider(
+                            value = mixSettings.vocalPitchWarmth,
+                            onValueChange = onWarmthChange,
+                            onValueChangeFinished = onGainFinished,
+                            valueRange = 0f..1f
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text(
+                text = "MASTERING PROFILE",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                MasteringProfile.entries.forEach { profile ->
+                    FilterChip(
+                        selected = mixSettings.masteringProfile == profile,
+                        onClick = { onSelectMaster(profile) },
+                        label = { Text(profile.label) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StemTrackLane(
+    label: String,
+    gain: Float,
+    muted: Boolean,
+    solo: Boolean,
+    accent: Color,
+    onGainChange: (Float) -> Unit,
+    onGainFinished: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleSolo: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 6.dp, height = 18.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (muted) MaterialTheme.colorScheme.outline else accent)
+                )
+                Text(
+                    text = "$label (${(gain * 100).roundToInt()}%)",
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (muted) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable(onClick = onToggleMute)
+                ) {
+                    Text(
+                        text = "M",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (muted) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (solo) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable(onClick = onToggleSolo)
+                ) {
+                    Text(
+                        text = "S",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (solo) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+        Slider(
+            value = gain,
+            onValueChange = onGainChange,
+            onValueChangeFinished = onGainFinished,
+            valueRange = 0f..1.5f
+        )
     }
 }
 
@@ -784,7 +1081,7 @@ private fun SoundPadTile(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp)
+            modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 2.dp)
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -801,10 +1098,7 @@ private fun SoundPadTile(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(
-                onClick = onAudition,
-                modifier = Modifier.size(40.dp)
-            ) {
+            IconButton(onClick = onAudition) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
                     contentDescription = "Audition ${pad.label}",

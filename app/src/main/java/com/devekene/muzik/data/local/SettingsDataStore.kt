@@ -5,11 +5,14 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.devekene.muzik.data.model.MasteringProfile
 import com.devekene.muzik.data.model.ThemeMode
+import com.devekene.muzik.data.model.VisualizerMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -28,7 +31,12 @@ data class UserAudioPreferences(
     val bluetoothAutoResume: Boolean = true,
     val bluetoothAutoEq: Boolean = true,
     val bluetoothEqPresetName: String = "Acoustic Clarity",
-    val lastPlayedTrackId: Long? = null
+    val lastPlayedTrackId: Long? = null,
+    val replayGainEnabled: Boolean = true,
+    val targetLufs: Float = -14f,
+    val masteringProfile: MasteringProfile = MasteringProfile.OFF,
+    val visualizerMode: VisualizerMode = VisualizerMode.STUDIO_BARS,
+    val albumAdaptiveTheme: Boolean = true
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -47,6 +55,11 @@ class SettingsDataStore(private val context: Context) {
         val BT_AUTO_EQ = booleanPreferencesKey("bt_auto_eq")
         val BT_EQ_PRESET = stringPreferencesKey("bt_eq_preset")
         val LAST_PLAYED_ID = longPreferencesKey("last_played_id")
+        val REPLAY_GAIN_ENABLED = booleanPreferencesKey("replay_gain_enabled")
+        val TARGET_LUFS = floatPreferencesKey("target_lufs")
+        val MASTERING_PROFILE = stringPreferencesKey("mastering_profile")
+        val VISUALIZER_MODE = stringPreferencesKey("visualizer_mode")
+        val ALBUM_ADAPTIVE_THEME = booleanPreferencesKey("album_adaptive_theme")
     }
 
     val preferencesFlow: Flow<UserAudioPreferences> = context.settingsDataStore.data.map { prefs ->
@@ -55,6 +68,13 @@ class SettingsDataStore(private val context: Context) {
         val levelsCsv = prefs[Keys.BAND_LEVELS_CSV] ?: "0,0,0,0,0"
         val levels = levelsCsv.split(",").mapNotNull { it.trim().toIntOrNull() }
             .ifEmpty { listOf(0, 0, 0, 0, 0) }
+        val mastering = runCatching {
+            MasteringProfile.valueOf(prefs[Keys.MASTERING_PROFILE] ?: MasteringProfile.OFF.name)
+        }.getOrDefault(MasteringProfile.OFF)
+        val vizMode = runCatching {
+            VisualizerMode.valueOf(prefs[Keys.VISUALIZER_MODE] ?: VisualizerMode.STUDIO_BARS.name)
+        }.getOrDefault(VisualizerMode.STUDIO_BARS)
+
         UserAudioPreferences(
             themeMode = themeMode,
             useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
@@ -68,7 +88,12 @@ class SettingsDataStore(private val context: Context) {
             bluetoothAutoResume = prefs[Keys.BT_AUTO_RESUME] ?: true,
             bluetoothAutoEq = prefs[Keys.BT_AUTO_EQ] ?: true,
             bluetoothEqPresetName = prefs[Keys.BT_EQ_PRESET] ?: "Acoustic Clarity",
-            lastPlayedTrackId = prefs[Keys.LAST_PLAYED_ID]
+            lastPlayedTrackId = prefs[Keys.LAST_PLAYED_ID],
+            replayGainEnabled = prefs[Keys.REPLAY_GAIN_ENABLED] ?: true,
+            targetLufs = prefs[Keys.TARGET_LUFS] ?: -14f,
+            masteringProfile = mastering,
+            visualizerMode = vizMode,
+            albumAdaptiveTheme = prefs[Keys.ALBUM_ADAPTIVE_THEME] ?: true
         )
     }
 
@@ -117,5 +142,24 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setLastPlayedTrackId(trackId: Long) {
         context.settingsDataStore.edit { it[Keys.LAST_PLAYED_ID] = trackId }
+    }
+
+    suspend fun setReplayGain(enabled: Boolean, targetLufs: Float) {
+        context.settingsDataStore.edit {
+            it[Keys.REPLAY_GAIN_ENABLED] = enabled
+            it[Keys.TARGET_LUFS] = targetLufs.coerceIn(-20f, -9f)
+        }
+    }
+
+    suspend fun setMasteringProfile(profile: MasteringProfile) {
+        context.settingsDataStore.edit { it[Keys.MASTERING_PROFILE] = profile.name }
+    }
+
+    suspend fun setVisualizerMode(mode: VisualizerMode) {
+        context.settingsDataStore.edit { it[Keys.VISUALIZER_MODE] = mode.name }
+    }
+
+    suspend fun setAlbumAdaptiveTheme(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.ALBUM_ADAPTIVE_THEME] = enabled }
     }
 }

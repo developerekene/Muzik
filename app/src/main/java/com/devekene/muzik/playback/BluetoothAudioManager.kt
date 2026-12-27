@@ -166,6 +166,25 @@ class BluetoothAudioManager(private val context: Context) {
             ?: devices.firstOrNull()
     }
 
+    fun deviceKey(device: AudioOutputDevice): String {
+        val cleanName = device.name.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_")
+        return "${device.type.name.lowercase()}_$cleanName"
+    }
+
+    fun getCurrentVolumePercent(): Int {
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val curr = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        return ((curr * 100f) / max).toInt().coerceIn(0, 100)
+    }
+
+    fun applySafeVolumePercent(percent: Int) {
+        runCatching {
+            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val targetIdx = ((percent.coerceIn(10, 100) / 100f) * max).toInt().coerceIn(1, max)
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, 0)
+        }
+    }
+
     fun release() {
         runCatching { audioManager.unregisterAudioDeviceCallback(deviceCallback) }
     }

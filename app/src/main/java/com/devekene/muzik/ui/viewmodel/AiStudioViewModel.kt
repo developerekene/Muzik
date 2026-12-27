@@ -10,14 +10,20 @@ import androidx.lifecycle.viewModelScope
 import com.devekene.muzik.ai.AiMusicComposer
 import com.devekene.muzik.ai.AiSongBlueprint
 import com.devekene.muzik.ai.AudioSynthEngine
+import com.devekene.muzik.ai.StudioExportFormat
+import com.devekene.muzik.ai.StudioMixSettings
 import com.devekene.muzik.ai.StudioSoundPad
+import com.devekene.muzik.ai.StudioStemTracks
 import com.devekene.muzik.ai.VoiceRecorderHelper
 import com.devekene.muzik.data.model.AudioTrack
+import com.devekene.muzik.data.model.MasteringProfile
 import com.devekene.muzik.playback.AudioEngineLocator
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -28,9 +34,11 @@ sealed interface AiStudioGenerationState {
     data class Composing(val statusText: String) : AiStudioGenerationState
     data class Ready(
         val blueprint: AiSongBlueprint,
+        val stems: StudioStemTracks,
         val wavFile: File,
         val durationMs: Long,
         val hasVoiceOverlay: Boolean,
+        val isRemixing: Boolean = false,
         val isDownloading: Boolean = false,
         val exportedTrack: AudioTrack? = null,
         val savedDisplayPath: String? = null
@@ -68,8 +76,16 @@ class AiStudioViewModel(application: Application) : AndroidViewModel(application
     )
     val selectedPads: StateFlow<Set<StudioSoundPad>> = _selectedPads.asStateFlow()
 
+    private val _mixSettings = MutableStateFlow(StudioMixSettings())
+    val mixSettings: StateFlow<StudioMixSettings> = _mixSettings.asStateFlow()
+
+    private val _selectedExportFormat = MutableStateFlow(StudioExportFormat.WAV)
+    val selectedExportFormat: StateFlow<StudioExportFormat> = _selectedExportFormat.asStateFlow()
+
     private val _generationState = MutableStateFlow<AiStudioGenerationState>(AiStudioGenerationState.Idle)
     val generationState: StateFlow<AiStudioGenerationState> = _generationState.asStateFlow()
+
+    private var remixJob: Job? = null
 
     fun updatePrompt(value: String) {
         _prompt.value = value
@@ -81,6 +97,10 @@ class AiStudioViewModel(application: Application) : AndroidViewModel(application
 
     fun updateBpm(newBpm: Int) {
         _bpm.value = newBpm.coerceIn(65, 160)
+    }
+
+    fun selectExportFormat(format: StudioExportFormat) {
+        _selectedExportFormat.value = format
     }
 
     fun togglePad(pad: StudioSoundPad) {
@@ -100,6 +120,82 @@ class AiStudioViewModel(application: Application) : AndroidViewModel(application
 
     fun auditionPad(pad: StudioSoundPad) {
         synthEngine.playPadPreview(pad)
+    }
+
+    fun updateTrackGain(trackKey: String, gain: Float) {
+        val clamped = gain.coerceIn(0f, 1.5f)
+        _mixSettings.update { current ->
+            when (trackKey) {
+                "voice" -> current.copy(voiceGain = clamped)
+                "chords" -> current.copy(chordsGain = clamped)
+                "bass" -> current.copy(bassGain = clamped)
+                "drums" -> current.copy(drumsGain = clamped)
+                else -> current
+            }
+        }
+    }
+
+    fun toggleTrackMute(trackKey: String) {
+        _mixSettings.update { current ->
+            when (trackKey) {
+                "voice" -> current.copy(voiceMuted = !current.voiceMuted)
+                "chords" -> current.copy(chordsMuted = !current.chordsMuted)
+                "bass" -> current.copy(bassMuted = !current.bassMuted)
+                "drums" -> current.copy(drumsMuted = !current.drumsMuted)
+                else -> current
+            }
+        }
+        applyRemixNow()
+    }
+
+    fun toggleTrackSolo(trackKey: String) {
+        _mixSettings.update { current ->
+            current.copy(soloTrack = if (current.soloTrack == trackKey) null else trackKey)
+        }
+        applyRemixNow()
+    }
+
+    fun updateVocalReverb(amount: Float) {
+        _mixSettings.update { it.copy(vocalReverb = amount.coerceIn(0f, 1f)) }
+    }
+
+    fun updateVocalPitchWarmth(amount: Float) {
+        _mixSettings.update { it.copy(vocalPitchWarmth = amount.coerceIn(0f, 1f)) }
+    }
+
+    fun selectMasteringProfile(profile: MasteringProfile) {
+        _mixSettings.update { it.copy(masteringProfile = profile) }
+        applyRemixNow()
+    }
+
+    fun applyRemixNow() {
+        val ready = _generationState.value as? AiStudioGenerationState.Ready ?: return
+        remixJob?.cancel()
+        synthEngine.stopPlayback()
+        remixJob = viewModelScope.launch {
+            _generationState.value = ready.copy(isRemixing = true)
+            try {
+                val outDir = File(appContext.filesDir, "ai_studio").apply { mkdirs() }
+                val remixedFile = File(outDir, "studio_remix_${System.currentTimeMillis()}.wav")
+                val durationMs = synthEngine.remixStemsToWav(
+                    stems = ready.stems,
+                    mixSettings = _mixSettings.value,
+                    outputFile = remixedFile
+                )
+                val latest = _generationState.value as? AiStudioGenerationState.Ready ?: ready
+                _generationState.value = latest.copy(
+                    wavFile = remixedFile,
+                    durationMs = durationMs,
+                    isRemixing = false
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Stem remix failed", e)
+                val latest = _generationState.value as? AiStudioGenerationState.Ready ?: ready
+                _generationState.value = latest.copy(isRemixing = false)
+            }
+        }
     }
 
     fun hasRecordPermission(): Boolean = voiceRecorder.hasRecordPermission()
@@ -133,9 +229,9 @@ class AiStudioViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             _generationState.value = AiStudioGenerationState.Composing(
                 if (hasVoiceRecording.value) {
-                    "Analyzing your voice take and composing arrangement…"
+                    "Analyzing your voice take and arranging 4 multi-track stems…"
                 } else {
-                    "Composing custom chords, drums & melody with AI Studio…"
+                    "Composing custom chords, bass, drums & melody…"
                 }
             )
             try {
@@ -149,32 +245,34 @@ class AiStudioViewModel(application: Application) : AndroidViewModel(application
                 )
 
                 _generationState.value = AiStudioGenerationState.Composing(
-                    "Mixing instruments${if (wavBytes != null) " & vocal track" else ""} to studio WAV…"
+                    "Rendering 4-track timeline & mastering studio mix…"
                 )
 
                 val outDir = File(appContext.filesDir, "ai_studio").apply { mkdirs() }
-                val outFile = File(outDir, "ai_mix_${System.currentTimeMillis()}.wav")
+                val outFile = File(outDir, "studio_mix_${System.currentTimeMillis()}.wav")
                 val voicePcm = voiceRecorder.getRecordedPcm22k()
-                val durationMs = synthEngine.synthesizeMixToWav(
+                val (stems, durationMs) = synthEngine.synthesizeMixToWav(
                     blueprint = blueprint,
                     selectedPads = _selectedPads.value,
                     voicePcm22k = voicePcm,
-                    outputFile = outFile
+                    outputFile = outFile,
+                    mixSettings = _mixSettings.value
                 )
 
                 _generationState.value = AiStudioGenerationState.Ready(
                     blueprint = blueprint,
+                    stems = stems,
                     wavFile = outFile,
                     durationMs = durationMs,
                     hasVoiceOverlay = voicePcm != null
                 )
-                onStatusMessage("\"${blueprint.title}\" is ready to preview or download.")
+                onStatusMessage("\"${blueprint.title}\" is ready — tweak stems, FX, or export.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "AI Studio generation failed", e)
+                Log.e(TAG, "Generate Music failed", e)
                 _generationState.value = AiStudioGenerationState.Error(
-                    e.localizedMessage ?: "Failed to create track in AI Studio."
+                    e.localizedMessage ?: "Failed to generate music."
                 )
             }
         }
@@ -200,22 +298,27 @@ class AiStudioViewModel(application: Application) : AndroidViewModel(application
                     context = appContext,
                     repository = repository,
                     sourceWavFile = ready.wavFile,
+                    stems = ready.stems,
+                    mixSettings = _mixSettings.value,
+                    exportFormat = _selectedExportFormat.value,
                     blueprint = ready.blueprint,
                     durationMs = ready.durationMs
                 )
-                _generationState.value = ready.copy(
+                val latest = _generationState.value as? AiStudioGenerationState.Ready ?: ready
+                _generationState.value = latest.copy(
                     isDownloading = false,
                     exportedTrack = exported.libraryTrack,
                     savedDisplayPath = exported.displayLocation
                 )
                 onDownloadedToLibrary(exported.libraryTrack)
-                onStatusMessage("Downloaded to ${exported.displayLocation}")
+                onStatusMessage("Exported to ${exported.displayLocation}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to export AI Studio track", e)
-                _generationState.value = ready.copy(isDownloading = false)
-                onStatusMessage(e.localizedMessage ?: "Download failed.")
+                Log.e(TAG, "Failed to export generated track", e)
+                val latest = _generationState.value as? AiStudioGenerationState.Ready ?: ready
+                _generationState.value = latest.copy(isDownloading = false)
+                onStatusMessage(e.localizedMessage ?: "Export failed.")
             }
         }
     }

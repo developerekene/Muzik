@@ -21,6 +21,12 @@ data object StudioRoute
 data object AboutDeveloperRoute
 
 @Serializable
+data object ListeningStatsRoute
+
+@Serializable
+data object ListenTogetherRoute
+
+@Serializable
 data class CollectionDetailRoute(
     val title: String,
     val subtitle: String,

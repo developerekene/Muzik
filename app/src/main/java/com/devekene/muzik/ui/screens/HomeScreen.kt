@@ -22,7 +22,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.AddLink
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
@@ -92,7 +94,9 @@ fun HomeScreen(
     onOpenBluetoothSheet: () -> Unit,
     onScanDeviceAudio: () -> Unit,
     onImportFiles: () -> Unit,
-    onOpenAddStreamDialog: () -> Unit,
+    onOpenSmartDj: () -> Unit,
+    onOpenReplayStats: () -> Unit,
+    onOpenListenTogether: () -> Unit,
     onPlayTrack: (AudioTrack, List<AudioTrack>) -> Unit,
     onShuffleAll: () -> Unit,
     onToggleFavorite: (AudioTrack) -> Unit,
@@ -247,6 +251,60 @@ fun HomeScreen(
                             colors = AssistChipDefaults.assistChipColors(
                                 containerColor = MaterialTheme.colorScheme.surface
                             )
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = onOpenSmartDj,
+                            label = { Text("AI Smart DJ") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            ),
+                            modifier = Modifier.testTag("quick_access_smart_dj")
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = onOpenReplayStats,
+                            label = { Text("Muzik Replay") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.AutoGraph,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ),
+                            modifier = Modifier.testTag("quick_access_replay")
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = onOpenListenTogether,
+                            label = { Text("Listen Together") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.WifiTethering,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ),
+                            modifier = Modifier.testTag("quick_access_listen_together")
                         )
                     }
                     item {
@@ -445,15 +503,6 @@ fun HomeScreen(
                                     Text("Import Files")
                                 }
                             }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            TextButton(
-                                onClick = onOpenAddStreamDialog,
-                                modifier = Modifier.align(Alignment.CenterHorizontally)
-                            ) {
-                                Icon(Icons.Rounded.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(stringResource(R.string.add_hires_stream))
-                            }
                         }
                     }
                 }
@@ -593,8 +642,8 @@ fun HomeScreen(
                             IconButton(onClick = onScanDeviceAudio) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.cd_scan_library))
                             }
-                            IconButton(onClick = onOpenAddStreamDialog) {
-                                Icon(Icons.Rounded.AddLink, contentDescription = stringResource(R.string.add_hires_stream))
+                            IconButton(onClick = onImportFiles) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = stringResource(R.string.cd_import_audio))
                             }
                         }
                     }

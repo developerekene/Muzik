@@ -30,7 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.AddLink
+import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SettingsSuggest
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -73,9 +74,10 @@ fun RightSideMenuDrawer(
     onSelectThemeMode: (ThemeMode) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenBluetoothSync: () -> Unit,
+    onOpenReplayStats: () -> Unit,
+    onOpenListenTogether: () -> Unit,
     onScanDeviceAudio: () -> Unit,
     onImportAudioFiles: () -> Unit,
-    onAddStreamUrl: () -> Unit,
     onOpenAboutDeveloper: () -> Unit
 ) {
     BackHandler(enabled = visible, onBack = onDismiss)
@@ -246,11 +248,33 @@ fun RightSideMenuDrawer(
                     Spacer(modifier = Modifier.height(8.dp))
                     DrawerMenuItem(
                         icon = Icons.Rounded.BluetoothConnected,
-                        title = "Bluetooth & Audio Sync",
+                        title = "Bluetooth & Device Profiles",
                         subtitle = bluetoothDeviceName ?: "Device Speaker",
                         onClick = {
                             onDismiss()
                             onOpenBluetoothSync()
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    DrawerMenuItem(
+                        icon = Icons.Rounded.AutoGraph,
+                        title = "Muzik Replay & Stats",
+                        subtitle = "Monthly listening insights & shareable card",
+                        testTag = "drawer_replay_stats_button",
+                        onClick = {
+                            onDismiss()
+                            onOpenReplayStats()
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    DrawerMenuItem(
+                        icon = Icons.Rounded.WifiTethering,
+                        title = "Listen Together (Local Wi-Fi)",
+                        subtitle = "Host or join synced offline rooms nearby",
+                        testTag = "drawer_listen_together_button",
+                        onClick = {
+                            onDismiss()
+                            onOpenListenTogether()
                         }
                     )
 
@@ -259,7 +283,7 @@ fun RightSideMenuDrawer(
                     Spacer(modifier = Modifier.height(16.dp))
 
                     Text(
-                        text = "LIBRARY SOURCES",
+                        text = "OFFLINE LIBRARY",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -282,16 +306,6 @@ fun RightSideMenuDrawer(
                         onClick = {
                             onDismiss()
                             onImportAudioFiles()
-                        }
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    DrawerMenuItem(
-                        icon = Icons.Rounded.AddLink,
-                        title = "Add Hi-Res Stream URL",
-                        subtitle = "HLS, DASH, or lossless HTTP audio",
-                        onClick = {
-                            onDismiss()
-                            onAddStreamUrl()
                         }
                     )
 

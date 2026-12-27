@@ -2,24 +2,122 @@ package com.devekene.muzik
 
 import com.devekene.muzik.ai.AiSongBlueprint
 import com.devekene.muzik.ai.AudioSynthEngine
+import com.devekene.muzik.ai.StudioMixSettings
 import com.devekene.muzik.ai.StudioSoundPad
 import com.devekene.muzik.ai.buildWavHeader
 import com.devekene.muzik.ai.midiToFrequencyHz
+import com.devekene.muzik.data.local.ListeningSessionEntity
 import com.devekene.muzik.data.model.EqPreset
+import com.devekene.muzik.data.model.MasteringProfile
+import com.devekene.muzik.data.model.StemMixState
+import com.devekene.muzik.data.repository.MuzikRepository
 import com.devekene.muzik.playback.EqualizerManager
+import com.devekene.muzik.playback.LrcParser
+import com.devekene.muzik.playback.MuzikDspAudioProcessor
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
 
 class ExampleUnitTest {
 
     @Test
-    fun addition_isCorrect() {
-        assertEquals(4, 2 + 2)
+    fun lrcParserHandlesSyncedTimestampsAndPlainFallback() {
+        val syncedRaw = """
+            [ar:Muzik Artist]
+            [00:02.50]Welcome to the sound
+            [00:08.00][00:24.00]Chorus line repeats
+            [00:14.250]Feel the bassline drop
+        """.trimIndent()
+
+        val parsed = LrcParser.parse(syncedRaw)
+        assertEquals(4, parsed.size)
+        assertEquals(2_500L, parsed[0].timestampMs)
+        assertEquals("Welcome to the sound", parsed[0].text)
+        assertEquals(8_000L, parsed[1].timestampMs)
+        assertEquals(14_250L, parsed[2].timestampMs)
+        assertEquals(24_000L, parsed[3].timestampMs)
+        assertTrue(parsed.all { it.isSynced })
+
+        assertEquals(-1, LrcParser.findActiveLineIndex(parsed, 1_000L))
+        assertEquals(0, LrcParser.findActiveLineIndex(parsed, 3_000L))
+        assertEquals(1, LrcParser.findActiveLineIndex(parsed, 10_000L))
+        assertEquals(3, LrcParser.findActiveLineIndex(parsed, 30_000L))
+
+        val generated = LrcParser.buildSyncedLrcFromPlainLyrics("Line one\nLine two\nLine three", 30_000L)
+        val reparsed = LrcParser.parse(generated)
+        assertEquals(3, reparsed.size)
+        assertTrue(reparsed.all { it.isSynced })
+        assertTrue(reparsed[1].timestampMs > reparsed[0].timestampMs)
     }
 
     @Test
-    fun wavHeaderAndSynthEngineRenderValidAudio() {
+    fun dspAudioProcessorSupportsStemKaraokeReplayGainAndMastering() {
+        val sampleRate = 44100
+        val frames = 2048
+        val stereoCenterVocal = ShortArray(frames * 2)
+        // Generate a 1 kHz center-panned vocal-band sine wave (L == R)
+        for (f in 0 until frames) {
+            val s = (sin(2.0 * PI * 1000.0 * f / sampleRate) * 14_000.0).toInt().toShort()
+            stereoCenterVocal[f * 2] = s
+            stereoCenterVocal[f * 2 + 1] = s
+        }
+
+        val normalProcessor = MuzikDspAudioProcessor()
+        val normalOut = normalProcessor.processPcmBuffer(stereoCenterVocal, channels = 2, sampleRate = sampleRate)
+        val normalEnergy = normalOut.map { abs(it.toInt()) }.average()
+
+        // Karaoke mode (muted vocals) attenuates center-panned mid-band vocals significantly
+        val karaokeProcessor = MuzikDspAudioProcessor()
+        karaokeProcessor.updateStemMix(StemMixState(vocalsMuted = true))
+        val karaokeOut = karaokeProcessor.processPcmBuffer(stereoCenterVocal, channels = 2, sampleRate = sampleRate)
+        val karaokeEnergy = karaokeOut.map { abs(it.toInt()) }.average()
+        assertTrue("Karaoke mode should reduce center vocal energy", karaokeEnergy < normalEnergy * 0.45)
+
+        // Muting all stems produces near-silence
+        val mutedProcessor = MuzikDspAudioProcessor()
+        mutedProcessor.updateStemMix(
+            StemMixState(vocalsGain = 0f, drumsGain = 0f, bassGain = 0f, instrumentsGain = 0f)
+        )
+        val mutedOut = mutedProcessor.processPcmBuffer(stereoCenterVocal, channels = 2, sampleRate = sampleRate)
+        val mutedPeak = mutedOut.maxOf { abs(it.toInt()) }
+        assertTrue("All-zero stem gains should mute output", mutedPeak < 50)
+
+        // Mastering profile alters dynamics/harmonics without clipping overflow
+        val masterProcessor = MuzikDspAudioProcessor()
+        masterProcessor.updateReplayGain(enabled = true, targetLufsDb = -14f)
+        masterProcessor.updateMasteringProfile(MasteringProfile.CLUB_PUNCH)
+        val masteredOut = masterProcessor.processPcmBuffer(stereoCenterVocal, channels = 2, sampleRate = sampleRate)
+        assertTrue(masteredOut.any { it != 0.toShort() })
+        assertNotEquals(normalOut.toList(), masteredOut.toList())
+    }
+
+    @Test
+    fun listeningStatsComputesTotalsLosslessRatioTopBucketsAndStreak() {
+        val now = System.currentTimeMillis()
+        val oneDayMs = 86_400_000L
+        val sessions = listOf(
+            ListeningSessionEntity(1, 10L, "Midnight Echo", "Kene", "Afrobeats", true, 180_000L, now),
+            ListeningSessionEntity(2, 10L, "Midnight Echo", "Kene", "Afrobeats", true, 120_000L, now - oneDayMs),
+            ListeningSessionEntity(3, 11L, "City Lights", "Nova", "Electronic", false, 100_000L, now - oneDayMs * 2)
+        )
+
+        val stats = MuzikRepository.computeListeningStats(sessions)
+        assertEquals(400_000L, stats.totalListeningMs)
+        assertEquals(3, stats.totalSessions)
+        assertEquals(75, stats.losslessPercent)
+        assertEquals(3, stats.streakDays)
+        assertEquals("Kene", stats.topArtists.first().label)
+        assertEquals("Afrobeats", stats.topGenres.first().label)
+        assertTrue(stats.topTracks.first().label.startsWith("Midnight Echo"))
+    }
+
+    @Test
+    fun multiTrackSynthEngineSupportsStemsSoloMuteVocalFxAndMastering() {
         assertEquals(440.0, midiToFrequencyHz(69), 0.01)
         val header = buildWavHeader(pcmDataSizeBytes = 1000, sampleRate = 44100)
         assertEquals(44, header.size)
@@ -39,16 +137,49 @@ class ExampleUnitTest {
             kickSteps = listOf(1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0),
             snareSteps = listOf(0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0),
             hiHatSteps = listOf(1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1),
-            lyrics = "Instrumental test",
+            lyrics = "Golden evening skies\nDancing under city lights",
             productionNotes = "Test mix"
         )
-        val pcm = engine.renderMixPcm16(
+
+        val stems = engine.synthesizeStemTracks(
             blueprint = blueprint,
-            selectedPads = setOf(StudioSoundPad.WARM_RHODES, StudioSoundPad.LOFI_KIT),
-            voicePcm22k = ShortArray(2000) { 1200 }
+            selectedPads = setOf(StudioSoundPad.WARM_RHODES, StudioSoundPad.LOFI_KIT, StudioSoundPad.SUB_808),
+            voicePcm22k = ShortArray(4000) { idx -> (sin(idx * 0.12) * 8000).toInt().toShort() }
         )
-        assertTrue(pcm.size > 44100 * 10)
-        assertTrue(pcm.any { it != 0.toShort() })
+        assertTrue(stems.hasVoice)
+        assertTrue(stems.totalSamples > 44100 * 10)
+        assertTrue(stems.drums.any { it != 0.0 })
+        assertTrue(stems.bass.any { it != 0.0 })
+        assertTrue(stems.chords.any { it != 0.0 })
+
+        val fullMix = engine.renderStemsToPcm16(
+            stems,
+            StudioMixSettings(
+                vocalReverb = 0.5f,
+                vocalPitchWarmth = 0.6f,
+                masteringProfile = MasteringProfile.WARM_ANALOG
+            )
+        )
+        assertTrue(fullMix.any { it != 0.toShort() })
+
+        val soloDrums = engine.renderStemsToPcm16(
+            stems,
+            StudioMixSettings(soloTrack = "drums", masteringProfile = MasteringProfile.OFF)
+        )
+        assertTrue(soloDrums.any { it != 0.toShort() })
+        assertFalse(fullMix.contentEquals(soloDrums))
+
+        val allMuted = engine.renderStemsToPcm16(
+            stems,
+            StudioMixSettings(
+                voiceMuted = true,
+                chordsMuted = true,
+                bassMuted = true,
+                drumsMuted = true,
+                masteringProfile = MasteringProfile.OFF
+            )
+        )
+        assertTrue(allMuted.all { it == 0.toShort() })
         engine.release()
     }
 

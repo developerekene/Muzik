@@ -5,10 +5,13 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,17 +25,20 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SettingsBluetooth
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -41,12 +47,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,17 +64,34 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.devekene.muzik.data.model.AudioOutputDevice
 import com.devekene.muzik.data.model.AudioOutputType
 import com.devekene.muzik.data.model.AudioTrack
+import com.devekene.muzik.data.model.BluetoothDeviceProfile
 import com.devekene.muzik.data.model.BluetoothSyncState
 import com.devekene.muzik.data.model.EqPreset
 import com.devekene.muzik.data.model.PlaylistSummary
+import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BluetoothSyncBottomSheet(
     bluetoothState: BluetoothSyncState,
     eqPresets: List<EqPreset>,
+    savedProfiles: List<BluetoothDeviceProfile>,
+    currentBassBoost: Int,
+    currentVirtualizer: Int,
+    currentVolumePercent: Int,
+    deviceKeyProvider: (AudioOutputDevice) -> String,
+    onSaveDeviceProfile: (
+        device: AudioOutputDevice,
+        eqPresetName: String,
+        bassBoostStrength: Int,
+        virtualizerStrength: Int,
+        targetVolumePercent: Int,
+        autoResume: Boolean
+    ) -> Unit,
+    onDeleteDeviceProfile: (String) -> Unit,
     onDismiss: () -> Unit,
     onRequestBluetoothPermission: () -> Unit,
     onOpenBluetoothSettings: () -> Unit,
@@ -73,200 +99,342 @@ fun BluetoothSyncBottomSheet(
     onToggleAutoEq: (Boolean, String) -> Unit,
     onRefresh: () -> Unit
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val editableDevice = bluetoothState.activeDevice ?: bluetoothState.connectedDevices.firstOrNull()
+    val existingProfile = editableDevice?.let { dev ->
+        val key = deviceKeyProvider(dev)
+        savedProfiles.firstOrNull { it.deviceKey == key }
+    }
+
+    var profileEqPreset by remember(editableDevice?.id, existingProfile) {
+        mutableStateOf(existingProfile?.eqPresetName ?: bluetoothState.bluetoothEqPresetName)
+    }
+    var profileVolume by remember(editableDevice?.id, existingProfile) {
+        mutableIntStateOf(existingProfile?.targetVolumePercent ?: currentVolumePercent.coerceIn(20, 85))
+    }
+    var profileAutoResume by remember(editableDevice?.id, existingProfile) {
+        mutableStateOf(existingProfile?.autoResume ?: bluetoothState.autoResumeOnConnect)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 580.dp)
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.BluetoothConnected,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Bluetooth & Audio Sync",
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                }
-                IconButton(onClick = onRefresh) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh audio outputs")
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.BluetoothConnected,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Bluetooth & Device Profiles",
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                    }
+                    IconButton(onClick = onRefresh) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh audio outputs")
+                    }
                 }
             }
 
             bluetoothState.lastSyncEventMessage?.let { msg ->
-                Spacer(modifier = Modifier.height(8.dp))
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(12.dp)
-                    )
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-            Text(
-                text = "ACTIVE & CONNECTED OUTPUTS",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-
-            if (bluetoothState.connectedDevices.isEmpty()) {
+            item {
                 Text(
-                    text = "Device Speaker active",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "ACTIVE & CONNECTED OUTPUTS",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            } else {
-                bluetoothState.connectedDevices.forEach { device ->
-                    val icon = when (device.type) {
-                        AudioOutputType.BLUETOOTH_A2DP, AudioOutputType.BLUETOOTH_LE -> Icons.Rounded.Bluetooth
-                        AudioOutputType.USB_DAC -> Icons.Rounded.Usb
-                        AudioOutputType.WIRED -> Icons.Rounded.Headphones
-                        AudioOutputType.SPEAKER -> Icons.Rounded.Speaker
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (device.isActive) {
-                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (device.isActive) MaterialTheme.colorScheme.secondary
-                            else MaterialTheme.colorScheme.outlineVariant
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(12.dp)
-                        ) {
-                            Icon(icon, contentDescription = null)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(device.name, style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    text = "${device.type.label} • ${
-                                        device.supportedSampleRates.maxOrNull()?.let { "${it / 1000} kHz max" } ?: "48 kHz"
-                                    }",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                Spacer(modifier = Modifier.height(6.dp))
+                if (bluetoothState.connectedDevices.isEmpty()) {
+                    Text(
+                        text = "Device Speaker active",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        bluetoothState.connectedDevices.forEach { device ->
+                            val icon = when (device.type) {
+                                AudioOutputType.BLUETOOTH_A2DP, AudioOutputType.BLUETOOTH_LE -> Icons.Rounded.Bluetooth
+                                AudioOutputType.USB_DAC -> Icons.Rounded.Usb
+                                AudioOutputType.WIRED -> Icons.Rounded.Headphones
+                                AudioOutputType.SPEAKER -> Icons.Rounded.Speaker
                             }
-                            if (device.isActive) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Active output",
-                                    tint = MaterialTheme.colorScheme.secondary
-                                )
+                            val saved = savedProfiles.firstOrNull { it.deviceKey == deviceKeyProvider(device) }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (device.isActive) {
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (device.isActive) MaterialTheme.colorScheme.secondary
+                                    else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Icon(icon, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(device.name, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            text = buildString {
+                                                append(device.type.label)
+                                                append(" • ")
+                                                append(device.supportedSampleRates.maxOrNull()?.let { "${it / 1000} kHz" } ?: "48 kHz")
+                                                if (saved != null) {
+                                                    append(" • Profile: ${saved.eqPresetName} (${saved.targetVolumePercent}%)")
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (device.isActive) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Active output",
+                                            tint = MaterialTheme.colorScheme.secondary
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Spacer(modifier = Modifier.height(12.dp))
+            // Per-Device EQ & Safe Volume Profile Editor
+            if (editableDevice != null) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("bt_device_profile_editor")
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Text(
+                                text = "PER-DEVICE PROFILE: ${editableDevice.name.uppercase()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Auto-apply EQ, Bass Boost, Virtualizer & safe volume whenever this output connects.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Auto-resume on Bluetooth connect", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "Continue playback seamlessly when wireless headphones pair",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = bluetoothState.autoResumeOnConnect,
-                    onCheckedChange = onToggleAutoResume
-                )
-            }
+                            if (eqPresets.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    eqPresets.take(6).forEach { preset ->
+                                        FilterChip(
+                                            selected = profileEqPreset == preset.name,
+                                            onClick = { profileEqPreset = preset.name },
+                                            label = { Text(preset.name, maxLines = 1) }
+                                        )
+                                    }
+                                }
+                            }
 
-            Spacer(modifier = Modifier.height(12.dp))
+                            Column {
+                                Text(
+                                    text = "Safe Starting Volume: $profileVolume%",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                Slider(
+                                    value = profileVolume.toFloat(),
+                                    onValueChange = { profileVolume = it.roundToInt() },
+                                    valueRange = 15f..100f
+                                )
+                            }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Bluetooth Auto-EQ Profile", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "Apply ${bluetoothState.bluetoothEqPresetName} automatically over Bluetooth",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = bluetoothState.autoEqOnBluetooth,
-                    onCheckedChange = { enabled ->
-                        onToggleAutoEq(enabled, bluetoothState.bluetoothEqPresetName)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Auto-resume on this device", style = MaterialTheme.typography.titleSmall)
+                                Switch(
+                                    checked = profileAutoResume,
+                                    onCheckedChange = { profileAutoResume = it }
+                                )
+                            }
+
+                            FilledTonalButton(
+                                onClick = {
+                                    onSaveDeviceProfile(
+                                        editableDevice,
+                                        profileEqPreset,
+                                        currentBassBoost,
+                                        currentVirtualizer,
+                                        profileVolume,
+                                        profileAutoResume
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("save_bt_profile_button")
+                            ) {
+                                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Save Profile for ${editableDevice.name}")
+                            }
+                        }
                     }
-                )
+                }
             }
 
-            if (bluetoothState.autoEqOnBluetooth && eqPresets.isNotEmpty()) {
+            if (savedProfiles.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "SAVED DEVICE PROFILES (${savedProfiles.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                items(savedProfiles, key = { it.deviceKey }) { profile ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(profile.deviceName, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = "${profile.eqPresetName} • Vol ${profile.targetVolumePercent}% • ${if (profile.autoResume) "Auto-Resume" else "Manual Play"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { onDeleteDeviceProfile(profile.deviceKey) }) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete saved profile")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Spacer(modifier = Modifier.height(8.dp))
+
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    eqPresets.take(3).forEach { preset ->
-                        FilterChip(
-                            selected = preset.name == bluetoothState.bluetoothEqPresetName,
-                            onClick = { onToggleAutoEq(true, preset.name) },
-                            label = { Text(preset.name, maxLines = 1) }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Default Auto-Resume on Bluetooth", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Used for paired devices without a custom profile",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    Switch(
+                        checked = bluetoothState.autoResumeOnConnect,
+                        onCheckedChange = onToggleAutoResume
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Default Bluetooth Auto-EQ", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Apply ${bluetoothState.bluetoothEqPresetName} automatically",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = bluetoothState.autoEqOnBluetooth,
+                        onCheckedChange = { enabled ->
+                            onToggleAutoEq(enabled, bluetoothState.bluetoothEqPresetName)
+                        }
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !bluetoothState.hasBluetoothConnectPermission) {
-                    OutlinedButton(
-                        onClick = onRequestBluetoothPermission,
+            item {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !bluetoothState.hasBluetoothConnectPermission) {
+                        OutlinedButton(
+                            onClick = onRequestBluetoothPermission,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Sync Device Names")
+                        }
+                    }
+                    Button(
+                        onClick = onOpenBluetoothSettings,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Sync Device Names")
+                        Icon(Icons.Rounded.SettingsBluetooth, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Pair Device")
                     }
-                }
-                Button(
-                    onClick = onOpenBluetoothSettings,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.SettingsBluetooth, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Pair Bluetooth Device")
                 }
             }
         }
@@ -421,67 +589,6 @@ fun AddToPlaylistBottomSheet(
     }
 }
 
-@Composable
-fun AddStreamUrlDialog(
-    onDismiss: () -> Unit,
-    onAddStream: (url: String, title: String?, artist: String?) -> Unit
-) {
-    var url by remember { mutableStateOf("") }
-    var title by remember { mutableStateOf("") }
-    var artist by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Add Hi-Res Audio Stream") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "Supports HLS (.m3u8), DASH (.mpd), FLAC, AAC, OPUS, and MP3 streams.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text("Stream URL (https://...)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Station / Track Title (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = artist,
-                    onValueChange = { artist = it },
-                    label = { Text("Artist / Broadcaster (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (url.isNotBlank()) {
-                        onAddStream(url.trim(), title.ifBlank { null }, artist.ifBlank { null })
-                        onDismiss()
-                    }
-                },
-                enabled = url.startsWith("http://") || url.startsWith("https://")
-            ) {
-                Text("Play Stream")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrackDetailsBottomSheet(
@@ -523,7 +630,7 @@ fun TrackDetailsBottomSheet(
             DetailSpecRow("Bitrate", if (track.bitrateKbps > 0) "${track.bitrateKbps} kbps" else "Variable / Lossless")
             DetailSpecRow("Fidelity Class", if (track.isLossless) "Hi-Res / Lossless" else "Standard Compressed")
             DetailSpecRow("Genre", track.genre)
-            DetailSpecRow("Playback Mode", if (track.isOfflineAvailable) "Local Offline Storage" else "Network Stream")
+            DetailSpecRow("Playback Mode", "Local Offline Storage")
 
             Spacer(modifier = Modifier.height(18.dp))
             Button(

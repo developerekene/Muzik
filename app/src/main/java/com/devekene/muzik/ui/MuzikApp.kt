@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -67,19 +68,24 @@ import androidx.navigation.toRoute
 import com.devekene.muzik.R
 import com.devekene.muzik.data.model.AudioTrack
 import com.devekene.muzik.data.model.PlaylistSummary
-import com.devekene.muzik.ui.components.AddStreamUrlDialog
 import com.devekene.muzik.ui.components.AddToPlaylistBottomSheet
 import com.devekene.muzik.ui.components.BluetoothSyncBottomSheet
 import com.devekene.muzik.ui.components.CreatePlaylistDialog
+import com.devekene.muzik.ui.components.LyricsEditorDialog
 import com.devekene.muzik.ui.components.MiniPlayerBar
 import com.devekene.muzik.ui.components.QueueBottomSheet
 import com.devekene.muzik.ui.components.RightSideMenuDrawer
+import com.devekene.muzik.ui.components.SleepTimerAndBookmarksSheet
+import com.devekene.muzik.ui.components.SmartDjBottomSheet
+import com.devekene.muzik.ui.components.StemMixerBottomSheet
 import com.devekene.muzik.ui.components.TrackDetailsBottomSheet
 import com.devekene.muzik.ui.navigation.AboutDeveloperRoute
 import com.devekene.muzik.ui.navigation.AiStudioRoute
 import com.devekene.muzik.ui.navigation.CollectionDetailRoute
 import com.devekene.muzik.ui.navigation.HomeRoute
 import com.devekene.muzik.ui.navigation.LibraryRoute
+import com.devekene.muzik.ui.navigation.ListenTogetherRoute
+import com.devekene.muzik.ui.navigation.ListeningStatsRoute
 import com.devekene.muzik.ui.navigation.PlaylistsRoute
 import com.devekene.muzik.ui.navigation.StudioRoute
 import com.devekene.muzik.ui.screens.AboutDeveloperScreen
@@ -87,6 +93,8 @@ import com.devekene.muzik.ui.screens.AiStudioScreen
 import com.devekene.muzik.ui.screens.CollectionDetailScreen
 import com.devekene.muzik.ui.screens.HomeScreen
 import com.devekene.muzik.ui.screens.LibraryScreen
+import com.devekene.muzik.ui.screens.ListenTogetherScreen
+import com.devekene.muzik.ui.screens.ListeningStatsScreen
 import com.devekene.muzik.ui.screens.NowPlayingScreen
 import com.devekene.muzik.ui.screens.PlaylistsScreen
 import com.devekene.muzik.ui.screens.StudioScreen
@@ -141,6 +149,8 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
     val favoriteTracks by viewModel.favoriteTracks.collectAsStateWithLifecycle()
     val losslessTracks by viewModel.losslessTracks.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val bluetoothProfiles by viewModel.bluetoothProfiles.collectAsStateWithLifecycle()
+    val listeningStats by viewModel.listeningStats.collectAsStateWithLifecycle()
     val artists by viewModel.artists.collectAsStateWithLifecycle()
     val albums by viewModel.albums.collectAsStateWithLifecycle()
     val genres by viewModel.genres.collectAsStateWithLifecycle()
@@ -150,6 +160,14 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val equalizerState by viewModel.equalizerState.collectAsStateWithLifecycle()
     val bluetoothState by viewModel.bluetoothState.collectAsStateWithLifecycle()
+    val visualizerFrame by viewModel.visualizerFrame.collectAsStateWithLifecycle()
+    val stemMixState by viewModel.stemMixState.collectAsStateWithLifecycle()
+    val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
+    val smartDjState by viewModel.smartDjState.collectAsStateWithLifecycle()
+    val syncSessionState by viewModel.syncSessionState.collectAsStateWithLifecycle()
+    val currentLyricsRaw by viewModel.currentTrackLyricsRaw.collectAsStateWithLifecycle()
+    val currentLrcLines by viewModel.currentTrackLrcLines.collectAsStateWithLifecycle()
+    val currentBookmarks by viewModel.currentTrackBookmarks.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
@@ -197,6 +215,14 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
         }
     }
 
+    val importLrcLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importLrcFileForCurrentTrack(uri)
+        }
+    }
+
     LaunchedEffect(hasAudioPermission) {
         if (hasAudioPermission) {
             viewModel.scanDeviceLibrary()
@@ -217,8 +243,11 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var trackPendingPlaylistAdd by remember { mutableStateOf<AudioTrack?>(null) }
     var trackPendingDetails by remember { mutableStateOf<AudioTrack?>(null) }
-    var showAddStreamDialog by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
+    var showStemMixerSheet by remember { mutableStateOf(false) }
+    var showSleepBookmarksSheet by remember { mutableStateOf(false) }
+    var showSmartDjSheet by remember { mutableStateOf(false) }
+    var showLyricsEditorDialog by remember { mutableStateOf(false) }
 
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -299,7 +328,13 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                                             contentDescription = stringResource(dest.labelRes)
                                         )
                                     },
-                                    label = { Text(stringResource(dest.labelRes)) },
+                                    label = {
+                                        Text(
+                                            text = stringResource(dest.labelRes),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
                                     modifier = Modifier.testTag(dest.tag)
                                 )
                             }
@@ -329,7 +364,13 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                                             contentDescription = stringResource(dest.labelRes)
                                         )
                                     },
-                                    label = { Text(stringResource(dest.labelRes)) },
+                                    label = {
+                                        Text(
+                                            text = stringResource(dest.labelRes),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
                                     modifier = Modifier.testTag(dest.tag)
                                 )
                             }
@@ -372,7 +413,13 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                                         onOpenBluetoothSheet = { showBluetoothSheet = true },
                                         onScanDeviceAudio = { triggerAudioScanOrPermission() },
                                         onImportFiles = { importFilesLauncher.launch(arrayOf("audio/*")) },
-                                        onOpenAddStreamDialog = { showAddStreamDialog = true },
+                                        onOpenSmartDj = { showSmartDjSheet = true },
+                                        onOpenReplayStats = {
+                                            navController.navigate(ListeningStatsRoute) { launchSingleTop = true }
+                                        },
+                                        onOpenListenTogether = {
+                                            navController.navigate(ListenTogetherRoute) { launchSingleTop = true }
+                                        },
                                         onPlayTrack = { track, queue -> viewModel.playTrack(track, queue) },
                                         onShuffleAll = { viewModel.playQueue(allTracks, 0, shuffle = true) },
                                         onToggleFavorite = viewModel::toggleFavorite,
@@ -418,7 +465,6 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                                         onSelectTab = viewModel::selectLibraryTab,
                                         onScanDeviceAudio = { triggerAudioScanOrPermission() },
                                         onImportFiles = { importFilesLauncher.launch(arrayOf("audio/*")) },
-                                        onAddStreamUrl = { showAddStreamDialog = true },
                                         onPlayTrack = { track, queue -> viewModel.playTrack(track, queue) },
                                         onPlayQueue = { tracks, shuffle -> viewModel.playQueue(tracks, 0, shuffle) },
                                         onToggleFavorite = viewModel::toggleFavorite,
@@ -467,6 +513,7 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                                         recentCount = recentlyPlayed.size,
                                         bottomContentPadding = listBottomPadding,
                                         onCreatePlaylist = { showCreatePlaylistDialog = true },
+                                        onOpenSmartDj = { showSmartDjSheet = true },
                                         onDeletePlaylist = viewModel::deletePlaylist,
                                         onOpenPlaylist = ::openPlaylistDetail,
                                         onOpenSmartCollection = ::openSmartCollection
@@ -496,6 +543,10 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                                         onApplyPreset = viewModel::applyEqPreset,
                                         onSaveCustomPreset = viewModel::saveCustomEqPreset,
                                         onDeleteCustomPreset = viewModel::deleteCustomEqPreset,
+                                        onToggleReplayGain = viewModel::setReplayGain,
+                                        onSelectMasteringProfile = viewModel::setMasteringProfile,
+                                        onSelectVisualizerMode = viewModel::setVisualizerMode,
+                                        onToggleAlbumAdaptive = viewModel::setAlbumAdaptiveTheme,
                                         onSelectCrossfadeMs = viewModel::setCrossfadeDurationMs,
                                         onToggleGapless = viewModel::setGaplessPlayback,
                                         onOpenBluetoothSheet = { showBluetoothSheet = true },
@@ -505,7 +556,6 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                                         onToggleDynamicColor = viewModel::setUseDynamicColor,
                                         onScanAudio = { triggerAudioScanOrPermission() },
                                         onImportAudio = { importFilesLauncher.launch(arrayOf("audio/*")) },
-                                        onOpenAddStream = { showAddStreamDialog = true },
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
@@ -513,6 +563,27 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                                 composable<AboutDeveloperRoute> {
                                     AboutDeveloperScreen(
                                         bottomContentPadding = listBottomPadding,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<ListeningStatsRoute> {
+                                    ListeningStatsScreen(
+                                        stats = listeningStats,
+                                        bottomContentPadding = listBottomPadding,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable<ListenTogetherRoute> {
+                                    ListenTogetherScreen(
+                                        syncState = syncSessionState,
+                                        currentTrackTitle = playerState.currentTrack?.title,
+                                        bottomContentPadding = listBottomPadding,
+                                        onStartHost = viewModel::startHostSyncSession,
+                                        onStartDiscovery = viewModel::startSyncDiscovery,
+                                        onJoinRoom = viewModel::joinSyncSession,
+                                        onStopSession = viewModel::stopSyncSession,
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
@@ -586,6 +657,12 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                 NowPlayingScreen(
                     playerState = playerState,
                     bluetoothState = bluetoothState,
+                    visualizerFrame = visualizerFrame,
+                    visualizerMode = preferences.visualizerMode,
+                    albumAdaptiveEnabled = preferences.albumAdaptiveTheme,
+                    stemMixState = stemMixState,
+                    sleepTimerState = sleepTimerState,
+                    lrcLines = currentLrcLines,
                     onCollapse = { isNowPlayingOpen = false },
                     onTogglePlayPause = viewModel::togglePlayPause,
                     onSeekTo = viewModel::seekTo,
@@ -594,6 +671,11 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                     onToggleShuffle = viewModel::toggleShuffle,
                     onCycleRepeat = viewModel::cycleRepeatMode,
                     onToggleFavorite = viewModel::toggleFavorite,
+                    onCycleVisualizerMode = viewModel::cycleVisualizerMode,
+                    onToggleKaraoke = viewModel::toggleKaraokeMode,
+                    onOpenStemMixer = { showStemMixerSheet = true },
+                    onOpenSleepAndBookmarks = { showSleepBookmarksSheet = true },
+                    onOpenLyricsEditor = { showLyricsEditorDialog = true },
                     onOpenBluetoothSheet = { showBluetoothSheet = true },
                     onOpenEqualizer = {
                         isNowPlayingOpen = false
@@ -614,9 +696,14 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                 onSelectThemeMode = viewModel::setThemeMode,
                 onOpenSettings = { navController.navigate(StudioRoute) { launchSingleTop = true } },
                 onOpenBluetoothSync = { showBluetoothSheet = true },
+                onOpenReplayStats = {
+                    navController.navigate(ListeningStatsRoute) { launchSingleTop = true }
+                },
+                onOpenListenTogether = {
+                    navController.navigate(ListenTogetherRoute) { launchSingleTop = true }
+                },
                 onScanDeviceAudio = { triggerAudioScanOrPermission() },
                 onImportAudioFiles = { importFilesLauncher.launch(arrayOf("audio/*")) },
-                onAddStreamUrl = { showAddStreamDialog = true },
                 onOpenAboutDeveloper = {
                     navController.navigate(AboutDeveloperRoute) { launchSingleTop = true }
                 }
@@ -628,6 +715,13 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
             BluetoothSyncBottomSheet(
                 bluetoothState = bluetoothState,
                 eqPresets = equalizerState.presets,
+                savedProfiles = bluetoothProfiles,
+                currentBassBoost = equalizerState.bassBoostStrength,
+                currentVirtualizer = equalizerState.virtualizerStrength,
+                currentVolumePercent = viewModel.currentMediaVolumePercent(),
+                deviceKeyProvider = viewModel::bluetoothDeviceKey,
+                onSaveDeviceProfile = viewModel::saveBluetoothProfile,
+                onDeleteDeviceProfile = viewModel::deleteBluetoothProfile,
                 onDismiss = { showBluetoothSheet = false },
                 onRequestBluetoothPermission = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -642,6 +736,65 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                 onToggleAutoResume = viewModel::setBluetoothAutoResume,
                 onToggleAutoEq = viewModel::setBluetoothAutoEq,
                 onRefresh = viewModel::refreshBluetoothDevices
+            )
+        }
+
+        if (showStemMixerSheet) {
+            StemMixerBottomSheet(
+                stemState = stemMixState,
+                onGainChange = viewModel::updateStemGain,
+                onToggleMute = viewModel::toggleStemMute,
+                onToggleSolo = viewModel::toggleStemSolo,
+                onApplyPreset = viewModel::applyStemPreset,
+                onDismiss = { showStemMixerSheet = false }
+            )
+        }
+
+        if (showSleepBookmarksSheet) {
+            SleepTimerAndBookmarksSheet(
+                currentTrack = playerState.currentTrack,
+                currentPositionMs = playerState.positionMs,
+                sleepTimerState = sleepTimerState,
+                playbackSpeed = playerState.playbackSpeed,
+                playbackPitch = playerState.playbackPitch,
+                bookmarks = currentBookmarks,
+                onStartSleepTimer = viewModel::startSleepTimer,
+                onCancelSleepTimer = viewModel::cancelSleepTimer,
+                onSpeedPitchChange = viewModel::setPlaybackSpeedAndPitch,
+                onToggleRememberPosition = viewModel::toggleRememberPositionForCurrentTrack,
+                onAddBookmark = viewModel::addBookmarkForCurrentTrack,
+                onSeekToBookmark = { pos ->
+                    viewModel.seekTo(pos)
+                    showSleepBookmarksSheet = false
+                },
+                onDeleteBookmark = viewModel::deleteBookmark,
+                onDismiss = { showSleepBookmarksSheet = false }
+            )
+        }
+
+        if (showSmartDjSheet) {
+            SmartDjBottomSheet(
+                djState = smartDjState,
+                onGenerateMix = viewModel::generateSmartDjMix,
+                onPlayMix = { plan ->
+                    viewModel.playSmartDjMix(plan)
+                    showSmartDjSheet = false
+                },
+                onSaveMixAsPlaylist = viewModel::saveSmartDjMixAsPlaylist,
+                onDismiss = { showSmartDjSheet = false }
+            )
+        }
+
+        if (showLyricsEditorDialog && playerState.currentTrack != null) {
+            LyricsEditorDialog(
+                trackTitle = playerState.currentTrack!!.title,
+                initialLrc = currentLyricsRaw.orEmpty(),
+                onImportLrcFile = {
+                    importLrcLauncher.launch(arrayOf("text/*", "application/octet-stream"))
+                    showLyricsEditorDialog = false
+                },
+                onSave = viewModel::saveLyricsForCurrentTrack,
+                onDismiss = { showLyricsEditorDialog = false }
             )
         }
 
@@ -670,13 +823,6 @@ fun MuzikApp(viewModel: MuzikViewModel = viewModel()) {
                     }
                 )
             }
-        }
-
-        if (showAddStreamDialog) {
-            AddStreamUrlDialog(
-                onDismiss = { showAddStreamDialog = false },
-                onAddStream = viewModel::addStreamUrl
-            )
         }
 
         trackPendingDetails?.let { track ->

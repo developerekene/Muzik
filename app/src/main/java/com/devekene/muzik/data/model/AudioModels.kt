@@ -30,6 +30,113 @@ enum class AudioOutputType(val label: String) {
     BLUETOOTH_LE("Bluetooth LE Audio")
 }
 
+enum class MasteringProfile(val label: String, val subtitle: String) {
+    OFF("Off", "Transparent direct playback"),
+    STUDIO_REFERENCE("Studio Reference", "Balanced dynamics & crisp air shelf"),
+    WARM_ANALOG("Warm Analog", "2nd-order tape warmth & smooth highs"),
+    CLUB_PUNCH("Club Punch", "Punchy low-end & energetic limiter")
+}
+
+enum class VisualizerMode(val label: String) {
+    STUDIO_BARS("Studio Bars"),
+    RADIAL_PULSE("Radial Pulse"),
+    VINYL_GROOVE("Vinyl Groove")
+}
+
+@Immutable
+data class StemMixState(
+    val vocalsGain: Float = 1f,
+    val drumsGain: Float = 1f,
+    val bassGain: Float = 1f,
+    val instrumentsGain: Float = 1f,
+    val vocalsMuted: Boolean = false,
+    val drumsMuted: Boolean = false,
+    val bassMuted: Boolean = false,
+    val instrumentsMuted: Boolean = false,
+    val soloStem: String? = null,
+    val activePresetLabel: String = "Full Mix"
+) {
+    val isKaraokeActive: Boolean
+        get() = vocalsMuted || vocalsGain <= 0.12f
+
+    fun effectiveVocalsGain(): Float {
+        if (soloStem != null) return if (soloStem == "vocals") vocalsGain else 0f
+        return if (vocalsMuted) 0f else vocalsGain
+    }
+
+    fun effectiveDrumsGain(): Float {
+        if (soloStem != null) return if (soloStem == "drums") drumsGain else 0f
+        return if (drumsMuted) 0f else drumsGain
+    }
+
+    fun effectiveBassGain(): Float {
+        if (soloStem != null) return if (soloStem == "bass") bassGain else 0f
+        return if (bassMuted) 0f else bassGain
+    }
+
+    fun effectiveInstrumentsGain(): Float {
+        if (soloStem != null) return if (soloStem == "instruments") instrumentsGain else 0f
+        return if (instrumentsMuted) 0f else instrumentsGain
+    }
+}
+
+@Immutable
+data class VisualizerFrame(
+    val bands: List<Float> = List(24) { 0.04f },
+    val waveform: List<Float> = List(32) { 0f },
+    val beatEnergy: Float = 0f,
+    val estimatedLufs: Float = -14f
+)
+
+@Immutable
+data class BluetoothDeviceProfile(
+    val deviceKey: String,
+    val deviceName: String,
+    val eqPresetName: String = "Acoustic Clarity",
+    val bassBoostStrength: Int = 200,
+    val virtualizerStrength: Int = 180,
+    val targetVolumePercent: Int = 65,
+    val autoResume: Boolean = true,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Immutable
+data class TrackBookmark(
+    val id: Long,
+    val trackId: Long,
+    val positionMs: Long,
+    val label: String,
+    val createdAt: Long
+)
+
+@Immutable
+data class SleepTimerState(
+    val isActive: Boolean = false,
+    val remainingMs: Long = 0L,
+    val totalMs: Long = 0L,
+    val stopAtEndOfTrack: Boolean = false,
+    val isFadingOut: Boolean = false
+)
+
+@Immutable
+data class StatBucket(
+    val label: String,
+    val totalMs: Long,
+    val playCount: Int
+)
+
+@Immutable
+data class ListeningStatsSummary(
+    val monthLabel: String = "",
+    val totalListeningMs: Long = 0L,
+    val totalSessions: Int = 0,
+    val losslessPercent: Int = 0,
+    val streakDays: Int = 0,
+    val topArtists: List<StatBucket> = emptyList(),
+    val topGenres: List<StatBucket> = emptyList(),
+    val topTracks: List<StatBucket> = emptyList()
+)
+
 @Immutable
 data class AudioTrack(
     val id: Long,
@@ -49,7 +156,9 @@ data class AudioTrack(
     val isFavorite: Boolean,
     val lastPlayedAt: Long?,
     val playCount: Int,
-    val dateAdded: Long
+    val dateAdded: Long,
+    val resumePositionMs: Long = 0L,
+    val rememberPosition: Boolean = false
 ) {
     val qualitySummary: String
         get() = buildString {
@@ -166,5 +275,7 @@ data class PlayerState(
     val repeatMode: RepeatModeState = RepeatModeState.OFF,
     val crossfadeDurationMs: Int = 2000,
     val gaplessPlayback: Boolean = true,
-    val isBuffering: Boolean = false
+    val isBuffering: Boolean = false,
+    val playbackSpeed: Float = 1.0f,
+    val playbackPitch: Float = 1.0f
 )

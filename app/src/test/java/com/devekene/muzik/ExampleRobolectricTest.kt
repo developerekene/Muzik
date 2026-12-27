@@ -8,10 +8,9 @@ import com.devekene.muzik.ai.StudioSoundPad
 import com.devekene.muzik.ai.buildWavHeader
 import com.devekene.muzik.ai.midiToFrequencyHz
 import com.devekene.muzik.data.model.EqPreset
-import com.devekene.muzik.data.scanner.LocalAudioScanner
 import com.devekene.muzik.playback.EqualizerManager
+import com.devekene.muzik.playback.LrcParser
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,18 +29,10 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `stream track builder identifies high-res and streaming formats`() {
+    fun `strings include Generate Music tab and About Developer label`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val scanner = LocalAudioScanner(context)
-
-        val flacTrack = scanner.buildStreamTrack("https://cdn.example.com/studio/master.flac", "Master", "Artist")
-        assertEquals("FLAC", flacTrack.formatLabel)
-        assertTrue(flacTrack.isLossless)
-        assertFalse(flacTrack.isOfflineAvailable)
-
-        val hlsTrack = scanner.buildStreamTrack("https://cdn.example.com/live/stream.m3u8", null, null)
-        assertEquals("HLS", hlsTrack.formatLabel)
-        assertEquals("application/x-mpegURL", hlsTrack.mimeType)
+        assertEquals("Generate Music", context.getString(R.string.nav_studio))
+        assertEquals("About Developer", context.getString(R.string.about_developer))
     }
 
     @Test
@@ -68,10 +59,15 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `strings include AI Studio tab and About Developer label`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        assertEquals("AI Studio", context.getString(R.string.nav_studio))
-        assertEquals("About Developer", context.getString(R.string.about_developer))
+    fun `lrc parser parses synced lyrics and finds active line`() {
+        val lrc = """
+            [00:05.00]First line
+            [00:12.50]Second line
+        """.trimIndent()
+        val parsed = LrcParser.parse(lrc)
+        assertEquals(2, parsed.size)
+        assertEquals(0, LrcParser.findActiveLineIndex(parsed, 6_000L))
+        assertEquals(1, LrcParser.findActiveLineIndex(parsed, 13_000L))
     }
 
     @Test

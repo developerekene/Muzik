@@ -174,51 +174,6 @@ class LocalAudioScanner(private val context: Context) {
         )
     }
 
-    fun buildStreamTrack(url: String, customTitle: String?, customArtist: String?): TrackEntity {
-        val lower = url.lowercase()
-        val formatLabel = when {
-            lower.contains(".m3u8") -> "HLS"
-            lower.contains(".mpd") -> "DASH"
-            lower.contains(".flac") -> "FLAC"
-            lower.contains(".wav") -> "WAV"
-            lower.contains(".aac") || lower.contains(".m4a") -> "AAC"
-            lower.contains(".opus") -> "OPUS"
-            lower.contains(".ogg") -> "OGG"
-            else -> "STREAM"
-        }
-        val mimeType = when (formatLabel) {
-            "HLS" -> "application/x-mpegURL"
-            "DASH" -> "application/dash+xml"
-            "FLAC" -> "audio/flac"
-            "WAV" -> "audio/wav"
-            "AAC" -> "audio/mp4"
-            "OPUS" -> "audio/opus"
-            "OGG" -> "audio/ogg"
-            else -> "audio/mpeg"
-        }
-        val isLossless = formatLabel in setOf("FLAC", "WAV")
-        val fallbackTitle = url.substringAfterLast('/').substringBefore('?').ifBlank { "Hi-Res Audio Stream" }
-        val stableId = -abs(url.hashCode().toLong()).coerceAtLeast(100_000L)
-
-        return TrackEntity(
-            id = stableId,
-            uriString = url.trim(),
-            title = customTitle?.takeIf { it.isNotBlank() } ?: fallbackTitle,
-            artist = customArtist?.takeIf { it.isNotBlank() } ?: "Hi-Res Stream",
-            album = "Live & Online Streams",
-            genre = "Streaming",
-            durationMs = 0L,
-            albumArtUri = null,
-            mimeType = mimeType,
-            formatLabel = formatLabel,
-            sampleRateHz = if (isLossless) 96000 else 48000,
-            bitrateKbps = if (isLossless) 2304 else 320,
-            isLossless = isLossless,
-            isOfflineAvailable = false,
-            dateAdded = System.currentTimeMillis()
-        )
-    }
-
     private fun buildGenreLookupMap(): Map<Long, String> {
         val map = mutableMapOf<Long, String>()
         val resolver = context.contentResolver

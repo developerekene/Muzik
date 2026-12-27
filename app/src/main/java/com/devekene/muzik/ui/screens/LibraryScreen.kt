@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AddLink
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -57,7 +56,6 @@ fun LibraryScreen(
     onSelectTab: (LibraryTab) -> Unit,
     onScanDeviceAudio: () -> Unit,
     onImportFiles: () -> Unit,
-    onAddStreamUrl: () -> Unit,
     onPlayTrack: (AudioTrack, List<AudioTrack>) -> Unit,
     onPlayQueue: (List<AudioTrack>, Boolean) -> Unit,
     onToggleFavorite: (AudioTrack) -> Unit,
@@ -91,9 +89,6 @@ fun LibraryScreen(
                 }
                 IconButton(onClick = onImportFiles, modifier = Modifier.testTag("library_import_button")) {
                     Icon(Icons.Rounded.FolderOpen, contentDescription = "Import audio files")
-                }
-                IconButton(onClick = onAddStreamUrl, modifier = Modifier.testTag("library_stream_button")) {
-                    Icon(Icons.Rounded.AddLink, contentDescription = "Add stream URL")
                 }
             }
         }

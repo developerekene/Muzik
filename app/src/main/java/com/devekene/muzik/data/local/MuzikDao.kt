@@ -10,19 +10,19 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface MuzikDao {
 
-    @Query("SELECT * FROM tracks ORDER BY title COLLATE NOCASE ASC")
+    @Query("SELECT * FROM tracks WHERE isOfflineAvailable = 1 ORDER BY title COLLATE NOCASE ASC")
     fun observeAllTracks(): Flow<List<TrackEntity>>
 
     @Query("SELECT * FROM tracks")
     suspend fun getAllTracksSnapshot(): List<TrackEntity>
 
-    @Query("SELECT * FROM tracks WHERE lastPlayedAt IS NOT NULL ORDER BY lastPlayedAt DESC LIMIT 25")
+    @Query("SELECT * FROM tracks WHERE isOfflineAvailable = 1 AND lastPlayedAt IS NOT NULL ORDER BY lastPlayedAt DESC LIMIT 25")
     fun observeRecentlyPlayed(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE isFavorite = 1 ORDER BY title COLLATE NOCASE ASC")
+    @Query("SELECT * FROM tracks WHERE isOfflineAvailable = 1 AND isFavorite = 1 ORDER BY title COLLATE NOCASE ASC")
     fun observeFavoriteTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks WHERE isLossless = 1 ORDER BY sampleRateHz DESC, title COLLATE NOCASE ASC")
+    @Query("SELECT * FROM tracks WHERE isOfflineAvailable = 1 AND isLossless = 1 ORDER BY sampleRateHz DESC, title COLLATE NOCASE ASC")
     fun observeLosslessTracks(): Flow<List<TrackEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -31,11 +31,20 @@ interface MuzikDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTrack(track: TrackEntity)
 
+    @Query("DELETE FROM tracks WHERE isOfflineAvailable = 0")
+    suspend fun deleteNonOfflineTracks()
+
     @Query("UPDATE tracks SET isFavorite = :isFavorite WHERE id = :trackId")
     suspend fun setFavorite(trackId: Long, isFavorite: Boolean)
 
     @Query("UPDATE tracks SET lastPlayedAt = :timestamp, playCount = playCount + 1 WHERE id = :trackId")
     suspend fun markPlayed(trackId: Long, timestamp: Long)
+
+    @Query("UPDATE tracks SET resumePositionMs = :positionMs WHERE id = :trackId")
+    suspend fun updateResumePosition(trackId: Long, positionMs: Long)
+
+    @Query("UPDATE tracks SET rememberPosition = :remember WHERE id = :trackId")
+    suspend fun setRememberPosition(trackId: Long, remember: Boolean)
 
     @Query("DELETE FROM tracks WHERE id = :trackId")
     suspend fun deleteTrack(trackId: Long)
@@ -59,7 +68,7 @@ interface MuzikDao {
         """
         SELECT t.* FROM tracks t
         INNER JOIN playlist_tracks pt ON t.id = pt.trackId
-        WHERE pt.playlistId = :playlistId
+        WHERE pt.playlistId = :playlistId AND t.isOfflineAvailable = 1
         ORDER BY pt.position ASC, pt.addedAt ASC
         """
     )
@@ -100,4 +109,44 @@ interface MuzikDao {
 
     @Query("DELETE FROM eq_presets WHERE id = :presetId AND isBuiltIn = 0")
     suspend fun deleteCustomEqPreset(presetId: Long)
+
+    // Bluetooth per-device EQ & volume profiles
+    @Query("SELECT * FROM bluetooth_device_profiles ORDER BY updatedAt DESC")
+    fun observeBluetoothProfiles(): Flow<List<BluetoothDeviceProfileEntity>>
+
+    @Query("SELECT * FROM bluetooth_device_profiles WHERE deviceKey = :deviceKey LIMIT 1")
+    suspend fun getBluetoothProfile(deviceKey: String): BluetoothDeviceProfileEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBluetoothProfile(profile: BluetoothDeviceProfileEntity)
+
+    @Query("DELETE FROM bluetooth_device_profiles WHERE deviceKey = :deviceKey")
+    suspend fun deleteBluetoothProfile(deviceKey: String)
+
+    // Synced Lyrics (LRC)
+    @Query("SELECT * FROM track_lyrics WHERE trackId = :trackId LIMIT 1")
+    fun observeLyricsForTrack(trackId: Long): Flow<TrackLyricsEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrackLyrics(lyrics: TrackLyricsEntity)
+
+    @Query("DELETE FROM track_lyrics WHERE trackId = :trackId")
+    suspend fun deleteTrackLyrics(trackId: Long)
+
+    // Track Bookmarks
+    @Query("SELECT * FROM track_bookmarks WHERE trackId = :trackId ORDER BY positionMs ASC")
+    fun observeBookmarksForTrack(trackId: Long): Flow<List<TrackBookmarkEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBookmark(bookmark: TrackBookmarkEntity): Long
+
+    @Query("DELETE FROM track_bookmarks WHERE id = :bookmarkId")
+    suspend fun deleteBookmark(bookmarkId: Long)
+
+    // Listening Stats / Muzik Replay
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertListeningSession(session: ListeningSessionEntity)
+
+    @Query("SELECT * FROM listening_sessions ORDER BY timestamp DESC")
+    fun observeAllListeningSessions(): Flow<List<ListeningSessionEntity>>
 }

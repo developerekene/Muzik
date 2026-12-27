@@ -1,6 +1,6 @@
 {
   "name": "Muzik",
-  "description": "High-fidelity offline and streaming music player with automatic artist and genre categorization, customizable 5-band equalizer, Bluetooth audio synchronization, and high-contrast light and dark themes.",
+  "description": "Offline high-fidelity music player with real-time stem separation, synced lyrics, per-device Bluetooth EQ profiles, loudness normalization, mastering, listening stats, local Wi-Fi sync, and AI Generate Music studio.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

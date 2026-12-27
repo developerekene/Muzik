@@ -17,8 +17,8 @@ android {
     applicationId = "com.devekene.muzik"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "1.0.1"
+    versionCode = 3
+    versionName = "2.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -108,8 +108,8 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
   implementation(libs.androidx.media3.exoplayer)
-  implementation(libs.androidx.media3.exoplayer.hls)
-  implementation(libs.androidx.media3.exoplayer.dash)
+  // implementation(libs.androidx.media3.exoplayer.hls)
+  // implementation(libs.androidx.media3.exoplayer.dash)
   implementation(libs.androidx.media3.session)
   implementation(libs.androidx.media3.common)
   implementation(libs.kotlinx.serialization.json)

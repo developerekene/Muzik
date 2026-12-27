@@ -3,28 +3,50 @@ package com.devekene.muzik.ui.viewmodel
 import android.app.Application
 import android.content.ComponentName
 import android.net.Uri
+import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.devekene.muzik.ai.AiDjMixPlan
+import com.devekene.muzik.ai.AiSmartDjEngine
 import com.devekene.muzik.data.local.UserAudioPreferences
+import com.devekene.muzik.data.model.AudioOutputDevice
 import com.devekene.muzik.data.model.AudioTrack
+import com.devekene.muzik.data.model.BluetoothDeviceProfile
 import com.devekene.muzik.data.model.BluetoothSyncState
 import com.devekene.muzik.data.model.CategoryGroup
 import com.devekene.muzik.data.model.EqPreset
 import com.devekene.muzik.data.model.EqualizerState
 import com.devekene.muzik.data.model.LibraryTab
+import com.devekene.muzik.data.model.ListeningStatsSummary
+import com.devekene.muzik.data.model.MasteringProfile
 import com.devekene.muzik.data.model.PlayerState
 import com.devekene.muzik.data.model.PlaylistSummary
 import com.devekene.muzik.data.model.RepeatModeState
+import com.devekene.muzik.data.model.SleepTimerState
+import com.devekene.muzik.data.model.StemMixState
 import com.devekene.muzik.data.model.ThemeMode
+import com.devekene.muzik.data.model.TrackBookmark
+import com.devekene.muzik.data.model.VisualizerFrame
+import com.devekene.muzik.data.model.VisualizerMode
 import com.devekene.muzik.playback.AudioEngineLocator
+import com.devekene.muzik.playback.LrcLine
+import com.devekene.muzik.playback.LrcParser
 import com.devekene.muzik.playback.MuzikPlaybackService
+import com.devekene.muzik.sync.SyncPlaybackCommand
+import com.devekene.muzik.sync.SyncRole
+import com.devekene.muzik.sync.SyncSessionState
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -33,11 +55,17 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 data class SearchResultsUi(
     val tracks: List<AudioTrack> = emptyList(),
@@ -46,17 +74,34 @@ data class SearchResultsUi(
     val playlists: List<PlaylistSummary> = emptyList()
 )
 
+data class SmartDjUiState(
+    val isLoading: Boolean = false,
+    val plan: AiDjMixPlan? = null,
+    val errorMessage: String? = null
+)
+
+@OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class MuzikViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
     private val repository = AudioEngineLocator.getRepository(appContext)
     private val equalizerManager = AudioEngineLocator.getEqualizerManager()
     private val bluetoothManager = AudioEngineLocator.getBluetoothAudioManager(appContext)
+    private val dspAudioProcessor = AudioEngineLocator.getDspAudioProcessor()
+    private val localSyncManager = AudioEngineLocator.getLocalSyncManager(appContext)
+    private val smartDjEngine = AiSmartDjEngine()
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var positionTickerJob: Job? = null
+    private var sleepTimerJob: Job? = null
     private var eqHydrated = false
+
+    // Real playback session time accumulator for Muzik Replay analytics
+    private var activeSessionTrack: AudioTrack? = null
+    private var activeSessionAccumulatedMs: Long = 0L
+    private var lastTickWallMs: Long = 0L
 
     val preferences: StateFlow<UserAudioPreferences> = repository.userPreferences
         .stateIn(viewModelScope, SharingStarted.Eagerly, UserAudioPreferences())
@@ -76,8 +121,16 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
     val playlists: StateFlow<List<PlaylistSummary>> = repository.playlists
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val bluetoothProfiles: StateFlow<List<BluetoothDeviceProfile>> = repository.bluetoothProfiles
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val listeningStats: StateFlow<ListeningStatsSummary> = repository.listeningStats
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListeningStatsSummary())
+
     val equalizerState: StateFlow<EqualizerState> = equalizerManager.state
     val bluetoothState: StateFlow<BluetoothSyncState> = bluetoothManager.state
+    val visualizerFrame: StateFlow<VisualizerFrame> = dspAudioProcessor.visualizerFrame
+    val syncSessionState: StateFlow<SyncSessionState> = localSyncManager.state
 
     val artists: StateFlow<List<CategoryGroup>> = allTracks.map { tracks ->
         tracks.groupBy { it.artist }
@@ -161,16 +214,49 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
     private val _playerState = MutableStateFlow(PlayerState())
     val playerState: StateFlow<PlayerState> = _playerState.asStateFlow()
 
+    private val _stemMixState = MutableStateFlow(StemMixState())
+    val stemMixState: StateFlow<StemMixState> = _stemMixState.asStateFlow()
+
+    private val _sleepTimerState = MutableStateFlow(SleepTimerState())
+    val sleepTimerState: StateFlow<SleepTimerState> = _sleepTimerState.asStateFlow()
+
+    private val _smartDjState = MutableStateFlow(SmartDjUiState())
+    val smartDjState: StateFlow<SmartDjUiState> = _smartDjState.asStateFlow()
+
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
+    val currentTrackLyricsRaw: StateFlow<String?> = _playerState
+        .map { it.currentTrack?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { trackId ->
+            if (trackId == null) flowOf(null) else repository.observeLyricsForTrack(trackId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val currentTrackLrcLines: StateFlow<List<LrcLine>> = combine(
+        currentTrackLyricsRaw,
+        _playerState.map { it.durationMs }.distinctUntilChanged()
+    ) { raw, durationMs ->
+        LrcParser.parse(raw, durationMs)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val currentTrackBookmarks: StateFlow<List<TrackBookmark>> = _playerState
+        .map { it.currentTrack?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { trackId ->
+            if (trackId == null) flowOf(emptyList()) else repository.observeBookmarksForTrack(trackId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     init {
         connectMediaController()
         observeSettingsAndPresets()
         observeBluetoothSyncEvents()
+        observeLocalSyncCommands()
     }
 
     private fun observeSettingsAndPresets() {
@@ -182,6 +268,8 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.userPreferences.collect { prefs ->
                 AudioEngineLocator.crossfadeDurationMs = prefs.crossfadeDurationMs
+                dspAudioProcessor.updateReplayGain(prefs.replayGainEnabled, prefs.targetLufs)
+                dspAudioProcessor.updateMasteringProfile(prefs.masteringProfile)
                 bluetoothManager.updateSyncPreferences(
                     autoResumeOnConnect = prefs.bluetoothAutoResume,
                     autoEqOnBluetooth = prefs.bluetoothAutoEq,
@@ -210,21 +298,113 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
     private fun observeBluetoothSyncEvents() {
         viewModelScope.launch {
             bluetoothManager.bluetoothConnectedEvents.collect { device ->
+                val deviceKey = bluetoothManager.deviceKey(device)
+                val profile = repository.getBluetoothProfile(deviceKey)
                 val prefs = preferences.value
-                if (prefs.bluetoothAutoEq) {
-                    val targetPreset = equalizerState.value.presets
-                        .firstOrNull { it.name == prefs.bluetoothEqPresetName }
-                    if (targetPreset != null) {
-                        applyEqPreset(targetPreset)
+
+                if (profile != null) {
+                    val preset = equalizerState.value.presets.firstOrNull { it.name == profile.eqPresetName }
+                    if (preset != null) {
+                        equalizerManager.applyPreset(preset)
+                    }
+                    equalizerManager.setBassBoost(profile.bassBoostStrength)
+                    equalizerManager.setVirtualizer(profile.virtualizerStrength)
+                    persistCurrentEqState()
+                    bluetoothManager.applySafeVolumePercent(profile.targetVolumePercent)
+
+                    if (profile.autoResume) {
+                        val controller = mediaController
+                        if (controller != null && controller.mediaItemCount > 0 && !controller.isPlaying) {
+                            controller.play()
+                        }
+                    }
+                    _statusBanner.value = "Applied ${device.name} profile (${profile.eqPresetName} • ${profile.targetVolumePercent}% vol)"
+                } else {
+                    if (prefs.bluetoothAutoEq) {
+                        val targetPreset = equalizerState.value.presets
+                            .firstOrNull { it.name == prefs.bluetoothEqPresetName }
+                        if (targetPreset != null) {
+                            applyEqPreset(targetPreset)
+                        }
+                    }
+                    if (prefs.bluetoothAutoResume) {
+                        val controller = mediaController
+                        if (controller != null && controller.mediaItemCount > 0 && !controller.isPlaying) {
+                            controller.play()
+                        }
+                    }
+                    _statusBanner.value = "Bluetooth synced with ${device.name}"
+                }
+            }
+        }
+    }
+
+    private fun observeLocalSyncCommands() {
+        viewModelScope.launch {
+            localSyncManager.commands.collect { cmd ->
+                val controller = mediaController ?: return@collect
+                when (cmd) {
+                    is SyncPlaybackCommand.LoadAndSyncTrack -> {
+                        val syncedTrack = AudioTrack(
+                            id = -9_000_000L - abs(cmd.localFile.name.hashCode().toLong()),
+                            uriString = Uri.fromFile(cmd.localFile).toString(),
+                            title = cmd.title,
+                            artist = cmd.artist,
+                            album = "Listen Together (Wi-Fi)",
+                            genre = "Shared Session",
+                            durationMs = cmd.durationMs,
+                            albumArtUri = null,
+                            mimeType = "audio/*",
+                            formatLabel = cmd.formatLabel,
+                            sampleRateHz = 44100,
+                            bitrateKbps = 0,
+                            isLossless = cmd.formatLabel.equals("FLAC", true) || cmd.formatLabel.equals("WAV", true),
+                            isOfflineAvailable = true,
+                            isFavorite = false,
+                            lastPlayedAt = null,
+                            playCount = 0,
+                            dateAdded = System.currentTimeMillis()
+                        )
+                        val metadata = MediaMetadata.Builder()
+                            .setTitle(syncedTrack.title)
+                            .setArtist(syncedTrack.artist)
+                            .setAlbumTitle(syncedTrack.album)
+                            .build()
+                        val item = MediaItem.Builder()
+                            .setMediaId(syncedTrack.id.toString())
+                            .setUri(syncedTrack.uriString)
+                            .setMediaMetadata(metadata)
+                            .build()
+
+                        _playerState.update {
+                            it.copy(
+                                queue = listOf(syncedTrack),
+                                currentTrack = syncedTrack,
+                                currentIndex = 0,
+                                playbackSpeed = cmd.playbackSpeed
+                            )
+                        }
+                        controller.playbackParameters = PlaybackParameters(cmd.playbackSpeed, 1f)
+                        controller.setMediaItems(listOf(item), 0, cmd.positionMs)
+                        controller.prepare()
+                        if (cmd.isPlaying) controller.play() else controller.pause()
+                    }
+
+                    is SyncPlaybackCommand.SyncTransport -> {
+                        val drift = abs(controller.currentPosition - cmd.positionMs)
+                        if (drift > 250L) {
+                            controller.seekTo(cmd.positionMs)
+                        }
+                        if (abs(controller.playbackParameters.speed - cmd.playbackSpeed) > 0.02f) {
+                            controller.playbackParameters = PlaybackParameters(cmd.playbackSpeed, 1f)
+                        }
+                        if (cmd.isPlaying && !controller.isPlaying) {
+                            controller.play()
+                        } else if (!cmd.isPlaying && controller.isPlaying) {
+                            controller.pause()
+                        }
                     }
                 }
-                if (prefs.bluetoothAutoResume) {
-                    val controller = mediaController
-                    if (controller != null && controller.mediaItemCount > 0 && !controller.isPlaying) {
-                        controller.play()
-                    }
-                }
-                _statusBanner.value = "Bluetooth synced with ${device.name}"
             }
         }
     }
@@ -254,6 +434,8 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 syncPlayerStateFromController(controller)
                 if (isPlaying) {
+                    lastTickWallMs = System.currentTimeMillis()
+                    activeSessionTrack = _playerState.value.currentTrack
                     startPositionTicker()
                     val currentTrack = _playerState.value.currentTrack
                     if (currentTrack != null) {
@@ -263,17 +445,36 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 } else {
                     positionTickerJob?.cancel()
+                    flushListeningSession()
+                    persistResumePositionIfNeeded()
+                    dspAudioProcessor.resetVisualizerToIdle()
                 }
+                broadcastHostSyncIfActive()
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                flushListeningSession()
+                persistResumePositionIfNeeded()
+
+                if (_sleepTimerState.value.isActive && _sleepTimerState.value.stopAtEndOfTrack &&
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+                ) {
+                    controller.pause()
+                    _sleepTimerState.value = SleepTimerState()
+                    _statusBanner.value = "Sleep timer paused playback at end of track"
+                }
+
                 syncPlayerStateFromController(controller)
+                activeSessionTrack = _playerState.value.currentTrack
+                lastTickWallMs = System.currentTimeMillis()
+
                 val trackId = mediaItem?.mediaId?.toLongOrNull()
                 if (trackId != null) {
                     viewModelScope.launch {
                         repository.recordTrackPlayed(trackId)
                     }
                 }
+                broadcastHostSyncIfActive()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -290,11 +491,37 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
         })
     }
 
+    private fun flushListeningSession() {
+        val track = activeSessionTrack
+        val elapsed = activeSessionAccumulatedMs
+        activeSessionAccumulatedMs = 0L
+        if (track != null && elapsed >= 3000L) {
+            viewModelScope.launch {
+                repository.recordListeningSession(track, elapsed)
+            }
+        }
+    }
+
+    private fun persistResumePositionIfNeeded() {
+        val state = _playerState.value
+        val track = state.currentTrack ?: return
+        if (track.rememberPosition || track.durationMs >= 10 * 60 * 1000L) {
+            val pos = if (state.durationMs > 0L && state.positionMs > state.durationMs - 5000L) {
+                0L
+            } else {
+                state.positionMs
+            }
+            viewModelScope.launch {
+                repository.updateResumePosition(track.id, pos)
+            }
+        }
+    }
+
     private fun syncPlayerStateFromController(controller: MediaController) {
         val mediaId = controller.currentMediaItem?.mediaId?.toLongOrNull()
         val currentQueue = _playerState.value.queue
-        val matchedTrack = currentQueue.firstOrNull { it.id == mediaId }
-            ?: allTracks.value.firstOrNull { it.id == mediaId }
+        val matchedTrack = allTracks.value.firstOrNull { it.id == mediaId }
+            ?: currentQueue.firstOrNull { it.id == mediaId }
             ?: _playerState.value.currentTrack
 
         val repeatModeState = when (controller.repeatMode) {
@@ -316,7 +543,9 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
                 durationMs = controllerDuration,
                 shuffleEnabled = controller.shuffleModeEnabled,
                 repeatMode = repeatModeState,
-                isBuffering = controller.playbackState == Player.STATE_BUFFERING
+                isBuffering = controller.playbackState == Player.STATE_BUFFERING,
+                playbackSpeed = controller.playbackParameters.speed,
+                playbackPitch = controller.playbackParameters.pitch
             )
         }
     }
@@ -324,8 +553,18 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
     private fun startPositionTicker() {
         positionTickerJob?.cancel()
         positionTickerJob = viewModelScope.launch {
-            while (true) {
+            while (isActive) {
+                val now = System.currentTimeMillis()
                 mediaController?.let { controller ->
+                    if (controller.isPlaying) {
+                        val delta = (now - lastTickWallMs).coerceIn(0L, 1500L)
+                        activeSessionAccumulatedMs += delta
+                        if (activeSessionAccumulatedMs >= 15_000L) {
+                            flushListeningSession()
+                        }
+                    }
+                    lastTickWallMs = now
+
                     val dur = controller.duration.takeIf { it > 0L }
                         ?: _playerState.value.currentTrack?.durationMs
                         ?: 0L
@@ -365,9 +604,9 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
             val count = runCatching { repository.scanDeviceLibrary() }.getOrDefault(0)
             _isScanning.value = false
             _statusBanner.value = if (count > 0) {
-                "Synced $count local audio tracks"
+                "Synced $count local offline audio tracks"
             } else {
-                "No local audio files found in MediaStore. Import files or add a Hi-Res stream."
+                "No local audio files found in MediaStore. Import files from device storage."
             }
         }
     }
@@ -387,15 +626,6 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addStreamUrl(url: String, title: String?, artist: String?) {
-        if (url.isBlank()) return
-        viewModelScope.launch {
-            val track = repository.addStreamUrl(url, title, artist)
-            _statusBanner.value = "Added ${track.formatLabel} stream: ${track.title}"
-            playTrack(track, listOf(track) + allTracks.value.filter { it.id != track.id })
-        }
-    }
-
     fun playTrack(track: AudioTrack, queueContext: List<AudioTrack> = allTracks.value) {
         val queue = if (queueContext.any { it.id == track.id }) queueContext else listOf(track) + queueContext
         val startIndex = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
@@ -406,6 +636,12 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
         if (tracks.isEmpty()) return
         val controller = mediaController ?: return
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
+        val startTrack = tracks[safeIndex]
+        val startPosMs = if (startTrack.rememberPosition && startTrack.resumePositionMs > 3000L &&
+            startTrack.resumePositionMs < (startTrack.durationMs - 5000L).coerceAtLeast(0L)
+        ) {
+            startTrack.resumePositionMs
+        } else 0L
 
         val mediaItems = tracks.map { track ->
             val metadata = MediaMetadata.Builder()
@@ -428,15 +664,21 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
         _playerState.update {
             it.copy(
                 queue = tracks,
-                currentTrack = tracks[safeIndex],
+                currentTrack = startTrack,
                 currentIndex = safeIndex
             )
         }
 
+        controller.volume = 1f
         controller.shuffleModeEnabled = shuffle
-        controller.setMediaItems(mediaItems, safeIndex, 0L)
+        controller.setMediaItems(mediaItems, safeIndex, startPosMs)
         controller.prepare()
         controller.play()
+
+        if (startPosMs > 3000L) {
+            _statusBanner.value = "Resumed \"${startTrack.title}\" from saved bookmark position"
+        }
+        broadcastHostSyncIfActive()
     }
 
     fun addToQueue(track: AudioTrack) {
@@ -486,13 +728,16 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
         if (controller.isPlaying) {
             controller.pause()
         } else {
+            controller.volume = 1f
             controller.play()
         }
     }
 
     fun seekTo(positionMs: Long) {
-        mediaController?.seekTo(positionMs.coerceAtLeast(0L))
-        _playerState.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+        val safePos = positionMs.coerceAtLeast(0L)
+        mediaController?.seekTo(safePos)
+        _playerState.update { it.copy(positionMs = safePos) }
+        broadcastHostSyncIfActive()
     }
 
     fun skipNext() {
@@ -552,6 +797,341 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Feature 1: Per-Device Bluetooth Profiles ---
+    fun bluetoothDeviceKey(device: AudioOutputDevice): String = bluetoothManager.deviceKey(device)
+    fun currentMediaVolumePercent(): Int = bluetoothManager.getCurrentVolumePercent()
+
+    fun saveBluetoothProfile(
+        device: AudioOutputDevice,
+        eqPresetName: String,
+        bassBoostStrength: Int,
+        virtualizerStrength: Int,
+        targetVolumePercent: Int,
+        autoResume: Boolean
+    ) {
+        val key = bluetoothManager.deviceKey(device)
+        val profile = BluetoothDeviceProfile(
+            deviceKey = key,
+            deviceName = device.name,
+            eqPresetName = eqPresetName,
+            bassBoostStrength = bassBoostStrength,
+            virtualizerStrength = virtualizerStrength,
+            targetVolumePercent = targetVolumePercent.coerceIn(10, 100),
+            autoResume = autoResume
+        )
+        viewModelScope.launch {
+            repository.saveBluetoothProfile(profile)
+            _statusBanner.value = "Saved EQ & volume profile for ${device.name}"
+        }
+    }
+
+    fun deleteBluetoothProfile(deviceKey: String) {
+        viewModelScope.launch {
+            repository.deleteBluetoothProfile(deviceKey)
+            _statusBanner.value = "Removed saved Bluetooth device profile"
+        }
+    }
+
+    // --- Feature 2: Synced Lyrics (LRC) ---
+    fun saveLyricsForCurrentTrack(rawLrc: String) {
+        val track = _playerState.value.currentTrack ?: return
+        viewModelScope.launch {
+            if (rawLrc.isBlank()) {
+                repository.deleteTrackLyrics(track.id)
+                _statusBanner.value = "Cleared lyrics for \"${track.title}\""
+            } else {
+                repository.saveTrackLyrics(track.id, rawLrc)
+                _statusBanner.value = "Saved synced lyrics for \"${track.title}\""
+            }
+        }
+    }
+
+    fun importLrcFileForCurrentTrack(uri: Uri) {
+        val track = _playerState.value.currentTrack ?: return
+        viewModelScope.launch {
+            val content = withContext(Dispatchers.IO) {
+                runCatching {
+                    appContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()
+            }
+            if (!content.isNullOrBlank()) {
+                repository.saveTrackLyrics(track.id, content)
+                _statusBanner.value = "Imported synced lyrics for \"${track.title}\""
+            } else {
+                _statusBanner.value = "Could not read lyrics file."
+            }
+        }
+    }
+
+    // --- Feature 3: Real-Time Audio Stem Splitter ---
+    fun updateStemGain(stem: String, gain: Float) {
+        val clamped = gain.coerceIn(0f, 1.5f)
+        _stemMixState.update { s ->
+            when (stem) {
+                "vocals" -> s.copy(vocalsGain = clamped, activePresetLabel = "Custom")
+                "drums" -> s.copy(drumsGain = clamped, activePresetLabel = "Custom")
+                "bass" -> s.copy(bassGain = clamped, activePresetLabel = "Custom")
+                "instruments" -> s.copy(instrumentsGain = clamped, activePresetLabel = "Custom")
+                else -> s
+            }
+        }
+        dspAudioProcessor.updateStemMix(_stemMixState.value)
+    }
+
+    fun toggleStemMute(stem: String) {
+        _stemMixState.update { s ->
+            when (stem) {
+                "vocals" -> s.copy(vocalsMuted = !s.vocalsMuted, activePresetLabel = "Custom")
+                "drums" -> s.copy(drumsMuted = !s.drumsMuted, activePresetLabel = "Custom")
+                "bass" -> s.copy(bassMuted = !s.bassMuted, activePresetLabel = "Custom")
+                "instruments" -> s.copy(instrumentsMuted = !s.instrumentsMuted, activePresetLabel = "Custom")
+                else -> s
+            }
+        }
+        dspAudioProcessor.updateStemMix(_stemMixState.value)
+    }
+
+    fun toggleStemSolo(stem: String) {
+        _stemMixState.update { s ->
+            s.copy(
+                soloStem = if (s.soloStem == stem) null else stem,
+                activePresetLabel = "Custom"
+            )
+        }
+        dspAudioProcessor.updateStemMix(_stemMixState.value)
+    }
+
+    fun applyStemPreset(presetName: String) {
+        val next = when (presetName) {
+            "Karaoke" -> StemMixState(
+                vocalsGain = 0.05f, drumsGain = 1.05f, bassGain = 1.05f, instrumentsGain = 1.15f,
+                vocalsMuted = true, activePresetLabel = "Karaoke"
+            )
+            "Vocals Only" -> StemMixState(
+                vocalsGain = 1.25f, soloStem = "vocals", activePresetLabel = "Vocals Only"
+            )
+            "Bass & Drums" -> StemMixState(
+                vocalsGain = 0f, vocalsMuted = true, drumsGain = 1.2f, bassGain = 1.25f,
+                instrumentsGain = 0.2f, activePresetLabel = "Bass & Drums"
+            )
+            "Instrumental" -> StemMixState(
+                vocalsGain = 0f, vocalsMuted = true, drumsGain = 1f, bassGain = 1f,
+                instrumentsGain = 1.15f, activePresetLabel = "Instrumental"
+            )
+            else -> StemMixState(activePresetLabel = "Full Mix")
+        }
+        _stemMixState.value = next
+        dspAudioProcessor.updateStemMix(next)
+    }
+
+    fun toggleKaraokeMode() {
+        if (_stemMixState.value.isKaraokeActive) {
+            applyStemPreset("Full Mix")
+            _statusBanner.value = "Vocals restored (Full Mix)"
+        } else {
+            applyStemPreset("Karaoke")
+            _statusBanner.value = "Karaoke Mode active — vocals reduced"
+        }
+    }
+
+    // --- Feature 4: AI Smart DJ Mixes ---
+    fun generateSmartDjMix(moodPreset: String, customPrompt: String) {
+        if (_smartDjState.value.isLoading) return
+        viewModelScope.launch {
+            _smartDjState.value = SmartDjUiState(isLoading = true)
+            try {
+                val plan = smartDjEngine.curateOfflineMix(
+                    moodPreset = moodPreset,
+                    customPrompt = customPrompt,
+                    libraryTracks = allTracks.value,
+                    availableEqPresetNames = equalizerState.value.presets.map { it.name }
+                )
+                _smartDjState.value = SmartDjUiState(isLoading = false, plan = plan)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _smartDjState.value = SmartDjUiState(
+                    isLoading = false,
+                    errorMessage = e.localizedMessage ?: "Failed to curate Smart DJ mix."
+                )
+            }
+        }
+    }
+
+    fun playSmartDjMix(plan: AiDjMixPlan) {
+        if (plan.orderedTracks.isEmpty()) return
+        setCrossfadeDurationMs(plan.recommendedCrossfadeMs)
+        equalizerState.value.presets.firstOrNull {
+            it.name.equals(plan.recommendedEqPreset, ignoreCase = true)
+        }?.let { applyEqPreset(it) }
+        playQueue(plan.orderedTracks, 0)
+        _statusBanner.value = "Now playing AI DJ Mix: ${plan.mixTitle}"
+    }
+
+    fun saveSmartDjMixAsPlaylist(plan: AiDjMixPlan) {
+        if (plan.orderedTracks.isEmpty()) return
+        viewModelScope.launch {
+            repository.createPlaylistWithTracks(
+                name = plan.mixTitle,
+                description = "${plan.subtitle} • ${plan.djNotes}",
+                trackIds = plan.orderedTracks.map { it.id }
+            )
+            _statusBanner.value = "Saved \"${plan.mixTitle}\" to Playlists"
+        }
+    }
+
+    // --- Feature 6 & 7: Visualizer, ReplayGain & Mastering ---
+    fun setReplayGain(enabled: Boolean, targetLufs: Float) {
+        viewModelScope.launch { repository.setReplayGain(enabled, targetLufs) }
+    }
+
+    fun setMasteringProfile(profile: MasteringProfile) {
+        viewModelScope.launch { repository.setMasteringProfile(profile) }
+    }
+
+    fun setVisualizerMode(mode: VisualizerMode) {
+        viewModelScope.launch { repository.setVisualizerMode(mode) }
+    }
+
+    fun cycleVisualizerMode() {
+        val modes = VisualizerMode.entries
+        val next = modes[(modes.indexOf(preferences.value.visualizerMode) + 1) % modes.size]
+        setVisualizerMode(next)
+    }
+
+    fun setAlbumAdaptiveTheme(enabled: Boolean) {
+        viewModelScope.launch { repository.setAlbumAdaptiveTheme(enabled) }
+    }
+
+    // --- Feature 9: Sleep Timer, Speed/Pitch & Bookmarks ---
+    fun startSleepTimer(minutes: Int, stopAtEndOfTrack: Boolean) {
+        sleepTimerJob?.cancel()
+        mediaController?.volume = 1f
+
+        if (stopAtEndOfTrack) {
+            _sleepTimerState.value = SleepTimerState(
+                isActive = true,
+                stopAtEndOfTrack = true
+            )
+            _statusBanner.value = "Sleep timer set for end of current track"
+            return
+        }
+
+        val totalMs = (minutes.coerceIn(1, 180) * 60_000L)
+        _sleepTimerState.value = SleepTimerState(
+            isActive = true,
+            remainingMs = totalMs,
+            totalMs = totalMs,
+            stopAtEndOfTrack = false,
+            isFadingOut = false
+        )
+        _statusBanner.value = "Sleep timer started for ${minutes}m with 10s gentle fade-out"
+
+        sleepTimerJob = viewModelScope.launch {
+            var remaining = totalMs
+            while (remaining > 0L && isActive) {
+                delay(1000L)
+                remaining = (remaining - 1000L).coerceAtLeast(0L)
+                val fading = remaining in 1L..10_000L
+                if (fading) {
+                    val vol = (remaining / 10_000f).coerceIn(0.05f, 1f)
+                    mediaController?.volume = vol
+                }
+                _sleepTimerState.value = SleepTimerState(
+                    isActive = true,
+                    remainingMs = remaining,
+                    totalMs = totalMs,
+                    stopAtEndOfTrack = false,
+                    isFadingOut = fading
+                )
+            }
+            if (isActive) {
+                mediaController?.pause()
+                mediaController?.volume = 1f
+                _sleepTimerState.value = SleepTimerState()
+                _statusBanner.value = "Sleep timer faded out and paused playback"
+            }
+        }
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        mediaController?.volume = 1f
+        _sleepTimerState.value = SleepTimerState()
+    }
+
+    fun setPlaybackSpeedAndPitch(speed: Float, pitch: Float) {
+        val s = speed.coerceIn(0.5f, 2.0f)
+        val p = pitch.coerceIn(0.75f, 1.25f)
+        mediaController?.playbackParameters = PlaybackParameters(s, p)
+        _playerState.update { it.copy(playbackSpeed = s, playbackPitch = p) }
+        broadcastHostSyncIfActive()
+    }
+
+    fun toggleRememberPositionForCurrentTrack(remember: Boolean) {
+        val track = _playerState.value.currentTrack ?: return
+        viewModelScope.launch {
+            repository.setRememberPosition(track.id, remember)
+            if (remember) {
+                repository.updateResumePosition(track.id, _playerState.value.positionMs)
+            }
+            _playerState.update { state ->
+                val updated = state.currentTrack?.takeIf { it.id == track.id }?.copy(rememberPosition = remember)
+                state.copy(currentTrack = updated ?: state.currentTrack)
+            }
+        }
+    }
+
+    fun addBookmarkForCurrentTrack(label: String) {
+        val track = _playerState.value.currentTrack ?: return
+        val pos = _playerState.value.positionMs
+        viewModelScope.launch {
+            repository.addBookmark(track.id, pos, label)
+            _statusBanner.value = "Bookmark saved at ${pos / 1000}s"
+        }
+    }
+
+    fun deleteBookmark(bookmarkId: Long) {
+        viewModelScope.launch { repository.deleteBookmark(bookmarkId) }
+    }
+
+    // --- Feature 10: Local Wi-Fi Listen Together Sync ---
+    fun startHostSyncSession(roomName: String) {
+        val p = _playerState.value
+        localSyncManager.startHosting(
+            roomName = roomName,
+            initialTrack = p.currentTrack,
+            positionMs = p.positionMs,
+            isPlaying = p.isPlaying,
+            speed = p.playbackSpeed
+        )
+    }
+
+    fun startSyncDiscovery() {
+        localSyncManager.startDiscovery()
+    }
+
+    fun joinSyncSession(hostIp: String, port: Int, label: String) {
+        localSyncManager.joinRoom(hostIp, port, label)
+    }
+
+    fun stopSyncSession() {
+        localSyncManager.stopSession()
+    }
+
+    private fun broadcastHostSyncIfActive() {
+        if (localSyncManager.state.value.role != SyncRole.HOST) return
+        val p = _playerState.value
+        localSyncManager.updateHostPlaybackState(
+            track = p.currentTrack,
+            positionMs = mediaController?.currentPosition?.coerceAtLeast(0L) ?: p.positionMs,
+            isPlaying = mediaController?.isPlaying ?: p.isPlaying,
+            playbackSpeed = p.playbackSpeed
+        )
+    }
+
+    // --- Playlists & EQ ---
     fun createPlaylist(name: String, description: String = "", initialTrack: AudioTrack? = null) {
         if (name.isBlank()) return
         viewModelScope.launch {
@@ -683,7 +1263,10 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        flushListeningSession()
+        persistResumePositionIfNeeded()
         positionTickerJob?.cancel()
+        sleepTimerJob?.cancel()
         controllerFuture?.let { MediaController.releaseFuture(it) }
         super.onCleared()
     }

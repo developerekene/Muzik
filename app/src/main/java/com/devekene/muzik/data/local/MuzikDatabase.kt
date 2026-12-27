@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -13,9 +15,13 @@ import kotlinx.coroutines.launch
         TrackEntity::class,
         PlaylistEntity::class,
         PlaylistTrackCrossRef::class,
-        EqPresetEntity::class
+        EqPresetEntity::class,
+        BluetoothDeviceProfileEntity::class,
+        TrackLyricsEntity::class,
+        TrackBookmarkEntity::class,
+        ListeningSessionEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class MuzikDatabase : RoomDatabase() {
@@ -25,18 +31,80 @@ abstract class MuzikDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: MuzikDatabase? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN resumePositionMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN rememberPosition INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("DELETE FROM tracks WHERE isOfflineAvailable = 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS bluetooth_device_profiles (
+                        deviceKey TEXT NOT NULL PRIMARY KEY,
+                        deviceName TEXT NOT NULL,
+                        eqPresetName TEXT NOT NULL,
+                        bassBoostStrength INTEGER NOT NULL,
+                        virtualizerStrength INTEGER NOT NULL,
+                        targetVolumePercent INTEGER NOT NULL,
+                        autoResume INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS track_lyrics (
+                        trackId INTEGER NOT NULL PRIMARY KEY,
+                        lrcContent TEXT NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS track_bookmarks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        trackId INTEGER NOT NULL,
+                        positionMs INTEGER NOT NULL,
+                        label TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_track_bookmarks_trackId ON track_bookmarks(trackId)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS listening_sessions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        trackId INTEGER NOT NULL,
+                        title TEXT NOT NULL,
+                        artist TEXT NOT NULL,
+                        genre TEXT NOT NULL,
+                        isLossless INTEGER NOT NULL,
+                        listenedMs INTEGER NOT NULL,
+                        timestamp INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_listening_sessions_timestamp ON listening_sessions(timestamp)")
+            }
+        }
+
         fun getInstance(context: Context): MuzikDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     MuzikDatabase::class.java,
                     "muzik_studio.db"
-                ).build().also { db ->
-                    INSTANCE = db
-                    CoroutineScope(Dispatchers.IO).launch {
-                        seedBuiltInEqPresetsIfEmpty(db.muzikDao())
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
+                    .build().also { db ->
+                        INSTANCE = db
+                        CoroutineScope(Dispatchers.IO).launch {
+                            db.muzikDao().deleteNonOfflineTracks()
+                            seedBuiltInEqPresetsIfEmpty(db.muzikDao())
+                        }
                     }
-                }
             }
         }
 

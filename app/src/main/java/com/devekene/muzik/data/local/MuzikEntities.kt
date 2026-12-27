@@ -5,7 +5,9 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.devekene.muzik.data.model.AudioTrack
+import com.devekene.muzik.data.model.BluetoothDeviceProfile
 import com.devekene.muzik.data.model.EqPreset
+import com.devekene.muzik.data.model.TrackBookmark
 
 @Entity(tableName = "tracks")
 data class TrackEntity(
@@ -26,7 +28,9 @@ data class TrackEntity(
     val isFavorite: Boolean = false,
     val lastPlayedAt: Long? = null,
     val playCount: Int = 0,
-    val dateAdded: Long = System.currentTimeMillis()
+    val dateAdded: Long = System.currentTimeMillis(),
+    val resumePositionMs: Long = 0L,
+    val rememberPosition: Boolean = false
 )
 
 @Entity(tableName = "playlists")
@@ -73,6 +77,52 @@ data class EqPresetEntity(
     val isBuiltIn: Boolean
 )
 
+@Entity(tableName = "bluetooth_device_profiles")
+data class BluetoothDeviceProfileEntity(
+    @PrimaryKey val deviceKey: String,
+    val deviceName: String,
+    val eqPresetName: String,
+    val bassBoostStrength: Int,
+    val virtualizerStrength: Int,
+    val targetVolumePercent: Int,
+    val autoResume: Boolean,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "track_lyrics")
+data class TrackLyricsEntity(
+    @PrimaryKey val trackId: Long,
+    val lrcContent: String,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "track_bookmarks",
+    indices = [Index("trackId")]
+)
+data class TrackBookmarkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val trackId: Long,
+    val positionMs: Long,
+    val label: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "listening_sessions",
+    indices = [Index("timestamp")]
+)
+data class ListeningSessionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val trackId: Long,
+    val title: String,
+    val artist: String,
+    val genre: String,
+    val isLossless: Boolean,
+    val listenedMs: Long,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
 fun TrackEntity.toDomain(): AudioTrack = AudioTrack(
     id = id,
     uriString = uriString,
@@ -91,7 +141,9 @@ fun TrackEntity.toDomain(): AudioTrack = AudioTrack(
     isFavorite = isFavorite,
     lastPlayedAt = lastPlayedAt,
     playCount = playCount,
-    dateAdded = dateAdded
+    dateAdded = dateAdded,
+    resumePositionMs = resumePositionMs,
+    rememberPosition = rememberPosition
 )
 
 fun AudioTrack.toEntity(): TrackEntity = TrackEntity(
@@ -112,7 +164,9 @@ fun AudioTrack.toEntity(): TrackEntity = TrackEntity(
     isFavorite = isFavorite,
     lastPlayedAt = lastPlayedAt,
     playCount = playCount,
-    dateAdded = dateAdded
+    dateAdded = dateAdded,
+    resumePositionMs = resumePositionMs,
+    rememberPosition = rememberPosition
 )
 
 fun EqPresetEntity.toDomain(): EqPreset = EqPreset(
@@ -122,4 +176,34 @@ fun EqPresetEntity.toDomain(): EqPreset = EqPreset(
     bassBoostStrength = bassBoostStrength,
     virtualizerStrength = virtualizerStrength,
     isBuiltIn = isBuiltIn
+)
+
+fun BluetoothDeviceProfileEntity.toDomain(): BluetoothDeviceProfile = BluetoothDeviceProfile(
+    deviceKey = deviceKey,
+    deviceName = deviceName,
+    eqPresetName = eqPresetName,
+    bassBoostStrength = bassBoostStrength,
+    virtualizerStrength = virtualizerStrength,
+    targetVolumePercent = targetVolumePercent,
+    autoResume = autoResume,
+    updatedAt = updatedAt
+)
+
+fun BluetoothDeviceProfile.toEntity(): BluetoothDeviceProfileEntity = BluetoothDeviceProfileEntity(
+    deviceKey = deviceKey,
+    deviceName = deviceName,
+    eqPresetName = eqPresetName,
+    bassBoostStrength = bassBoostStrength,
+    virtualizerStrength = virtualizerStrength,
+    targetVolumePercent = targetVolumePercent,
+    autoResume = autoResume,
+    updatedAt = updatedAt
+)
+
+fun TrackBookmarkEntity.toDomain(): TrackBookmark = TrackBookmark(
+    id = id,
+    trackId = trackId,
+    positionMs = positionMs,
+    label = label,
+    createdAt = createdAt
 )

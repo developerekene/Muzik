@@ -9,6 +9,8 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,7 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AddLink
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
@@ -77,10 +79,13 @@ import com.devekene.muzik.data.model.BluetoothSyncState
 import com.devekene.muzik.data.model.EqBandUi
 import com.devekene.muzik.data.model.EqPreset
 import com.devekene.muzik.data.model.EqualizerState
+import com.devekene.muzik.data.model.MasteringProfile
 import com.devekene.muzik.data.model.ThemeMode
+import com.devekene.muzik.data.model.VisualizerMode
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StudioScreen(
     eqState: EqualizerState,
@@ -94,6 +99,10 @@ fun StudioScreen(
     onApplyPreset: (EqPreset) -> Unit,
     onSaveCustomPreset: (String) -> Unit,
     onDeleteCustomPreset: (EqPreset) -> Unit,
+    onToggleReplayGain: (Boolean, Float) -> Unit,
+    onSelectMasteringProfile: (MasteringProfile) -> Unit,
+    onSelectVisualizerMode: (VisualizerMode) -> Unit,
+    onToggleAlbumAdaptive: (Boolean) -> Unit,
     onSelectCrossfadeMs: (Int) -> Unit,
     onToggleGapless: (Boolean) -> Unit,
     onOpenBluetoothSheet: () -> Unit,
@@ -103,7 +112,6 @@ fun StudioScreen(
     onToggleDynamicColor: (Boolean) -> Unit,
     onScanAudio: () -> Unit,
     onImportAudio: () -> Unit,
-    onOpenAddStream: () -> Unit,
     onBack: (() -> Unit)? = null
 ) {
     if (onBack != null) {
@@ -285,6 +293,89 @@ fun StudioScreen(
                         enabled = eqState.isEnabled,
                         modifier = Modifier.testTag("virtualizer_slider")
                     )
+                }
+            }
+        }
+
+        // Smart Loudness Normalization (ReplayGain) & One-Tap Mastering
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("mastering_replaygain_card")
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(16.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.AutoFixHigh,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text("Mastering & ReplayGain", style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                "Consistent loudness across albums + one-tap studio mastering",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Smart Loudness Normalization", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Target ${preferences.targetLufs.roundToInt()} LUFS with soft peak limiter",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = preferences.replayGainEnabled,
+                            onCheckedChange = { onToggleReplayGain(it, preferences.targetLufs) },
+                            modifier = Modifier.testTag("replaygain_switch")
+                        )
+                    }
+
+                    if (preferences.replayGainEnabled) {
+                        Slider(
+                            value = preferences.targetLufs,
+                            onValueChange = { onToggleReplayGain(true, it) },
+                            valueRange = -18f..-11f
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("One-Tap Mastering Profile", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        preferences.masteringProfile.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        MasteringProfile.entries.forEach { profile ->
+                            FilterChip(
+                                selected = preferences.masteringProfile == profile,
+                                onClick = { onSelectMasteringProfile(profile) },
+                                label = { Text(profile.label) },
+                                modifier = Modifier.testTag("mastering_${profile.name.lowercase()}")
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -488,11 +579,47 @@ fun StudioScreen(
                             onCheckedChange = onToggleDynamicColor
                         )
                     }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Album-Adaptive Now Playing", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Dynamically tint player accents from album artwork",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = preferences.albumAdaptiveTheme,
+                            onCheckedChange = onToggleAlbumAdaptive
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("Real-Time Visualizer Style", style = MaterialTheme.typography.titleSmall)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        VisualizerMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = preferences.visualizerMode == mode,
+                                onClick = { onSelectVisualizerMode(mode) },
+                                label = { Text(mode.label) }
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // Local Sources & Streaming Utility Card
+        // Local Offline Audio Sources Card
         item {
             Card(
                 shape = RoundedCornerShape(22.dp),
@@ -504,7 +631,7 @@ fun StudioScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.padding(16.dp)
                 ) {
-                    Text("Audio Sources", style = MaterialTheme.typography.titleLarge)
+                    Text("Offline Audio Sources", style = MaterialTheme.typography.titleLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(onClick = onScanAudio, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -516,11 +643,6 @@ fun StudioScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Import Files")
                         }
-                    }
-                    OutlinedButton(onClick = onOpenAddStream, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Rounded.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Add High-Quality Audio Stream URL")
                     }
                 }
             }
