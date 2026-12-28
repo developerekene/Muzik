@@ -14,10 +14,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.devekene.muzik.ai.AiDjMixPlan
-import com.devekene.muzik.ai.AiSmartDjEngine
-import com.devekene.muzik.ai.CleanedTrackTags
-import com.devekene.muzik.ai.MoodScannerEngine
 import com.devekene.muzik.data.local.UserAudioPreferences
 import com.devekene.muzik.data.model.AudioOutputDevice
 import com.devekene.muzik.data.model.AudioTrack
@@ -48,6 +44,7 @@ import com.devekene.muzik.data.model.VisualizerFrame
 import com.devekene.muzik.data.model.VisualizerMode
 import com.devekene.muzik.data.repository.BackupRestoreSummary
 import com.devekene.muzik.data.repository.SmartPlaylistEngine
+import com.devekene.muzik.data.scanner.LocalMoodScanner
 import com.devekene.muzik.playback.AudioEngineLocator
 import com.devekene.muzik.playback.HeadphoneAutoEqCatalog
 import com.devekene.muzik.playback.LrcLine
@@ -89,12 +86,6 @@ data class SearchResultsUi(
     val playlists: List<PlaylistSummary> = emptyList()
 )
 
-data class SmartDjUiState(
-    val isLoading: Boolean = false,
-    val plan: AiDjMixPlan? = null,
-    val errorMessage: String? = null
-)
-
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class MuzikViewModel(application: Application) : AndroidViewModel(application) {
@@ -105,8 +96,7 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
     private val bluetoothManager = AudioEngineLocator.getBluetoothAudioManager(appContext)
     private val dspAudioProcessor = AudioEngineLocator.getDspAudioProcessor()
     private val localSyncManager = AudioEngineLocator.getLocalSyncManager(appContext)
-    private val smartDjEngine = AiSmartDjEngine()
-    private val moodScannerEngine = MoodScannerEngine(appContext)
+    private val moodScannerEngine = LocalMoodScanner(appContext)
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
@@ -262,9 +252,6 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _sleepTimerState = MutableStateFlow(SleepTimerState())
     val sleepTimerState: StateFlow<SleepTimerState> = _sleepTimerState.asStateFlow()
-
-    private val _smartDjState = MutableStateFlow(SmartDjUiState())
-    val smartDjState: StateFlow<SmartDjUiState> = _smartDjState.asStateFlow()
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
@@ -991,52 +978,6 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Feature 4: AI Smart DJ Mixes ---
-    fun generateSmartDjMix(moodPreset: String, customPrompt: String) {
-        if (_smartDjState.value.isLoading) return
-        viewModelScope.launch {
-            _smartDjState.value = SmartDjUiState(isLoading = true)
-            try {
-                val plan = smartDjEngine.curateOfflineMix(
-                    moodPreset = moodPreset,
-                    customPrompt = customPrompt,
-                    libraryTracks = allTracks.value,
-                    availableEqPresetNames = equalizerState.value.presets.map { it.name }
-                )
-                _smartDjState.value = SmartDjUiState(isLoading = false, plan = plan)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _smartDjState.value = SmartDjUiState(
-                    isLoading = false,
-                    errorMessage = e.localizedMessage ?: "Failed to curate Smart DJ mix."
-                )
-            }
-        }
-    }
-
-    fun playSmartDjMix(plan: AiDjMixPlan) {
-        if (plan.orderedTracks.isEmpty()) return
-        setCrossfadeDurationMs(plan.recommendedCrossfadeMs)
-        equalizerState.value.presets.firstOrNull {
-            it.name.equals(plan.recommendedEqPreset, ignoreCase = true)
-        }?.let { applyEqPreset(it) }
-        playQueue(plan.orderedTracks, 0)
-        _statusBanner.value = "Now playing AI DJ Mix: ${plan.mixTitle}"
-    }
-
-    fun saveSmartDjMixAsPlaylist(plan: AiDjMixPlan) {
-        if (plan.orderedTracks.isEmpty()) return
-        viewModelScope.launch {
-            repository.createPlaylistWithTracks(
-                name = plan.mixTitle,
-                description = "${plan.subtitle} • ${plan.djNotes}",
-                trackIds = plan.orderedTracks.map { it.id }
-            )
-            _statusBanner.value = "Saved \"${plan.mixTitle}\" to Playlists"
-        }
-    }
-
     // --- Feature 6 & 7: Visualizer, ReplayGain & Mastering ---
     fun setReplayGain(enabled: Boolean, targetLufs: Float) {
         viewModelScope.launch { repository.setReplayGain(enabled, targetLufs) }
@@ -1327,7 +1268,7 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
     fun playRandomTrackForMood(mood: MuzikMood) {
         val matching = allTracks.value.filter { it.resolvedMood == mood }
         if (matching.isEmpty()) {
-            _statusBanner.value = "No songs tagged as ${mood.label} yet — tap Scan Offline in Moods!"
+            _statusBanner.value = "No songs tagged as ${mood.label} yet — tap Scan Local Songs in Moods!"
             return
         }
         val currentId = _playerState.value.currentTrack?.id
@@ -1382,41 +1323,6 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refineMoodsWithAi() {
-        if (_moodScanProgress.value.isScanning) return
-        val tracks = allTracks.value
-        if (tracks.isEmpty()) return
-        viewModelScope.launch {
-            _moodScanProgress.value = MoodScanProgress(
-                isScanning = true,
-                scannedCount = 0,
-                totalCount = tracks.size.coerceAtMost(40),
-                statusMessage = "Deep AI mood & BPM analysis in progress…"
-            )
-            try {
-                val refined = moodScannerEngine.refineMoodsWithAi(tracks)
-                refined.forEach { res ->
-                    repository.updateTrackMoodAndBpm(res.trackId, res.mood.id, res.bpm)
-                }
-                _moodScanProgress.value = MoodScanProgress(
-                    isScanning = false,
-                    scannedCount = refined.size,
-                    totalCount = refined.size,
-                    statusMessage = "AI refined moods for ${refined.size} tracks!"
-                )
-                _statusBanner.value = "AI refined moods & BPM for ${refined.size} tracks"
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _moodScanProgress.value = MoodScanProgress(
-                    isScanning = false,
-                    statusMessage = e.localizedMessage ?: "AI Mood Refine unavailable offline."
-                )
-                _statusBanner.value = "AI Mood Refine failed — try Scan Offline anytime."
-            }
-        }
-    }
-
     fun reassignTrackMood(track: AudioTrack, mood: MuzikMood) {
         viewModelScope.launch {
             repository.updateTrackMoodAndBpm(track.id, mood.id, track.bpm)
@@ -1456,9 +1362,6 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun copyCustomAlbumArt(trackId: Long, uri: Uri): String? =
         repository.copyCustomAlbumArtToInternal(appContext, trackId, uri)
-
-    suspend fun aiCleanTrackTags(track: AudioTrack): Result<CleanedTrackTags> =
-        runCatching { moodScannerEngine.cleanTrackTagsWithAi(track) }
 
     // --- Feature 4: 10-Band Parametric EQ & Headphone AutoEQ ---
     fun setTenBandEqEnabled(enabled: Boolean) {
@@ -1504,9 +1407,11 @@ class MuzikViewModel(application: Application) : AndroidViewModel(application) {
     // --- Feature 5: Trimmed Audio Clip Import ---
     fun addTrimmedClipToLibrary(result: TrimmedClipResult, title: String, isRingtone: Boolean) {
         viewModelScope.launch {
-            repository.addAiGeneratedTrack(
+            repository.addLocalAudioTrack(
                 uriString = result.uriString,
                 title = title,
+                artist = "Muzik Trimmer",
+                album = if (isRingtone) "Ringtones" else "Muzik Clips",
                 genre = if (isRingtone) "Ringtone" else "Trimmed Clip",
                 durationMs = result.durationMs,
                 formatLabel = "WAV",

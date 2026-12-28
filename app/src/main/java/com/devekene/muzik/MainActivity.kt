@@ -9,7 +9,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.devekene.muzik.ai.configureAppCheck
 import com.devekene.muzik.ui.MuzikApp
 
 class MainActivity : ComponentActivity() {
@@ -21,7 +20,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureAppCheck(this, intent)
         enableEdgeToEdge()
         volumeControlStream = AudioManager.STREAM_MUSIC
         pendingWidgetDestination = intent?.getStringExtra(EXTRA_WIDGET_DESTINATION)

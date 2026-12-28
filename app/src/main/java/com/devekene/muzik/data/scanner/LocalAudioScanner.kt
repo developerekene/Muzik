@@ -9,7 +9,6 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
-import com.devekene.muzik.ai.MoodScannerEngine
 import com.devekene.muzik.data.local.TrackEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -115,7 +114,7 @@ class LocalAudioScanner(private val context: Context) {
                     } else null
 
                     val audioSpecs = probeAudioSpecs(contentUri, mimeType, displayName)
-                    val initialMood = MoodScannerEngine.classifyDeterministic(
+                    val initialMood = LocalMoodScanner.classifyDeterministic(
                         trackId = mediaId,
                         title = rawTitle,
                         artist = rawArtist,
@@ -202,7 +201,7 @@ class LocalAudioScanner(private val context: Context) {
         val finalAlbum = album?.takeIf { it.isNotBlank() } ?: "Imported Library"
         val finalGenre = genre?.takeIf { it.isNotBlank() } ?: "Hi-Fi Import"
 
-        val initialMood = MoodScannerEngine.classifyDeterministic(
+        val initialMood = LocalMoodScanner.classifyDeterministic(
             trackId = if (stableId == 0L) -1L else stableId,
             title = finalTitle,
             artist = finalArtist,

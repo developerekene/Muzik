@@ -19,11 +19,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -42,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.devekene.muzik.ai.CleanedTrackTags
 import com.devekene.muzik.data.model.AudioTrack
 import com.devekene.muzik.data.model.MuzikMood
 import kotlinx.coroutines.launch
@@ -52,7 +49,6 @@ fun TagEditorDialog(
     track: AudioTrack,
     onDismiss: () -> Unit,
     onPickCustomArt: suspend (Uri) -> String?,
-    onAiCleanTags: suspend (AudioTrack) -> Result<CleanedTrackTags>,
     onSave: (
         title: String,
         artist: String,
@@ -75,7 +71,6 @@ fun TagEditorDialog(
     var yearText by remember(track.id) { mutableStateOf(if (track.trackYear > 0) track.trackYear.toString() else "") }
     var trackNumText by remember(track.id) { mutableStateOf(if (track.trackNumber > 0) track.trackNumber.toString() else "") }
     var customArtUri by remember(track.id) { mutableStateOf(track.effectiveAlbumArtUri) }
-    var isCleaning by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
 
     // Zero-permission Android Photo Picker for custom cover art
@@ -133,39 +128,6 @@ fun TagEditorDialog(
                             Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Change Cover Art")
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                isCleaning = true
-                                statusText = null
-                                scope.launch {
-                                    val result = onAiCleanTags(track)
-                                    isCleaning = false
-                                    result.onSuccess { cleaned ->
-                                        title = cleaned.title
-                                        artist = cleaned.artist
-                                        album = cleaned.album
-                                        genre = cleaned.genre
-                                        moodTag = cleaned.mood.id
-                                        if (cleaned.year > 0) yearText = cleaned.year.toString()
-                                        statusText = "AI cleaned metadata & mood!"
-                                    }.onFailure { err ->
-                                        statusText = err.localizedMessage ?: "AI cleanup unavailable offline"
-                                    }
-                                }
-                            },
-                            enabled = !isCleaning,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("tag_editor_ai_clean_button")
-                        ) {
-                            if (isCleaning) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (isCleaning) "Cleaning…" else "AI Clean Tags")
                         }
                     }
                 }

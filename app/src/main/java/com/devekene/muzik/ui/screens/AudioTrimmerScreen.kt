@@ -19,8 +19,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Save
@@ -68,7 +66,6 @@ fun AudioTrimmerScreen(
     track: AudioTrack?,
     onBack: () -> Unit,
     onExportComplete: (TrimmedClipResult, String, Boolean) -> Unit,
-    onSendLoopToStudio: (String, ShortArray) -> Unit,
     bottomPadding: androidx.compose.ui.unit.Dp
 ) {
     BackHandler(onBack = onBack)
@@ -144,12 +141,12 @@ fun AudioTrimmerScreen(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Trim, Ringtone & Loop Sampler",
+                        text = "Audio Trimmer & Ringtone Cutter",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Cut hooks with smooth fades or sample into Generate Music",
+                        text = "Cut hooks and custom ringtones with smooth fade-in and fade-out",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -365,64 +362,32 @@ fun AudioTrimmerScreen(
                     Text("Export Audio Clip to Library")
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                FilledTonalButton(
+                    onClick = {
+                        isProcessing = true
+                        statusMessage = "Exporting ringtone…"
+                        scope.launch {
+                            runCatching {
+                                val (pcm, sr) = trimmer.decodeTrimmedSlice(
+                                    track.uriString, startMs, endMs, fadeInMs.toInt(), fadeOutMs.toInt()
+                                )
+                                val result = trimmer.exportTrimmedClip(clipTitle, pcm, sr, asRingtone = true)
+                                statusMessage = "Saved ringtone to ${result.displayLocation}"
+                                onExportComplete(result, clipTitle, true)
+                            }.onFailure { err ->
+                                statusMessage = err.localizedMessage ?: "Ringtone export failed"
+                            }
+                            isProcessing = false
+                        }
+                    },
+                    enabled = !isProcessing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("trimmer_export_ringtone_button")
                 ) {
-                    FilledTonalButton(
-                        onClick = {
-                            isProcessing = true
-                            statusMessage = "Exporting ringtone…"
-                            scope.launch {
-                                runCatching {
-                                    val (pcm, sr) = trimmer.decodeTrimmedSlice(
-                                        track.uriString, startMs, endMs, fadeInMs.toInt(), fadeOutMs.toInt()
-                                    )
-                                    val result = trimmer.exportTrimmedClip(clipTitle, pcm, sr, asRingtone = true)
-                                    statusMessage = "Saved ringtone to ${result.displayLocation}"
-                                    onExportComplete(result, clipTitle, true)
-                                }.onFailure { err ->
-                                    statusMessage = err.localizedMessage ?: "Ringtone export failed"
-                                }
-                                isProcessing = false
-                            }
-                        },
-                        enabled = !isProcessing,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("trimmer_export_ringtone_button")
-                    ) {
-                        Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Save Ringtone")
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            isProcessing = true
-                            statusMessage = "Preparing loop for Generate Music…"
-                            scope.launch {
-                                runCatching {
-                                    val (pcm, sr) = trimmer.decodeTrimmedSlice(
-                                        track.uriString, startMs, endMs, fadeInMs.toInt(), fadeOutMs.toInt()
-                                    )
-                                    val resampled = AudioTrimmerEngine.resampleTo22k(pcm, sr)
-                                    onSendLoopToStudio(clipTitle.ifBlank { track.title }, resampled)
-                                }.onFailure { err ->
-                                    statusMessage = err.localizedMessage ?: "Loop sampling failed"
-                                }
-                                isProcessing = false
-                            }
-                        },
-                        enabled = !isProcessing,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("trimmer_send_to_studio_button")
-                    ) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Sample to Studio")
-                    }
+                    Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Save as Ringtone")
                 }
             }
         }

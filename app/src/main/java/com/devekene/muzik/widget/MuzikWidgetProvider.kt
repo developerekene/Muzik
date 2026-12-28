@@ -98,8 +98,8 @@ object MuzikWidgetUpdater {
     internal fun buildQuickRemoteViews(context: Context): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_muzik_quick)
         views.setOnClickPendingIntent(R.id.widget_btn_moods, deepLinkPendingIntent(context, "moods", 201))
-        views.setOnClickPendingIntent(R.id.widget_btn_smart_dj, deepLinkPendingIntent(context, "smart_dj", 202))
-        views.setOnClickPendingIntent(R.id.widget_btn_generate, deepLinkPendingIntent(context, "generate_music", 203))
+        views.setOnClickPendingIntent(R.id.widget_btn_smart_dj, deepLinkPendingIntent(context, "party_dj", 202))
+        views.setOnClickPendingIntent(R.id.widget_btn_generate, deepLinkPendingIntent(context, "search_online", 203))
         return views
     }
 

@@ -4,17 +4,13 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import com.devekene.muzik.ai.AiSongBlueprint
-import com.devekene.muzik.ai.AudioSynthEngine
-import com.devekene.muzik.ai.StudioSoundPad
-import com.devekene.muzik.ai.buildWavHeader
-import com.devekene.muzik.ai.midiToFrequencyHz
 import com.devekene.muzik.data.local.MuzikDatabase
 import com.devekene.muzik.data.local.SmartPlaylistRuleEntity
 import com.devekene.muzik.data.local.StudioDraftProjectEntity
-import com.devekene.muzik.data.local.TrackEntity
 import com.devekene.muzik.data.model.EqPreset
 import com.devekene.muzik.data.model.MuzikMood
+import com.devekene.muzik.data.scanner.LocalMoodScanner
+import com.devekene.muzik.playback.AudioTrimmerEngine
 import com.devekene.muzik.playback.EqualizerManager
 import com.devekene.muzik.playback.LrcParser
 import com.devekene.muzik.widget.MuzikWidgetUpdater
@@ -38,13 +34,13 @@ class ExampleRobolectricTest {
         assertEquals("Muzik", context.getString(R.string.app_name))
         assertEquals("com.devekene.muzik", BuildConfig.APPLICATION_ID)
         assertEquals(5, BuildConfig.VERSION_CODE)
-        assertEquals("3.0.1", BuildConfig.VERSION_NAME)
+        assertEquals("0.0.5", BuildConfig.VERSION_NAME)
     }
 
     @Test
-    fun `strings include Generate Music tab and About Developer label`() {
+    fun `strings include Search Online tab and About Developer label`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        assertEquals("Generate Music", context.getString(R.string.nav_studio))
+        assertEquals("Search Online", context.getString(R.string.nav_search_online))
         assertEquals("About Developer", context.getString(R.string.about_developer))
     }
 
@@ -201,34 +197,20 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `wav header and synth engine render valid multi-track audio`() {
-        assertEquals(440.0, midiToFrequencyHz(69), 0.01)
-        val header = buildWavHeader(pcmDataSizeBytes = 1000, sampleRate = 44100)
+    fun `wav header and local mood scanner operate fully on device`() {
+        val header = AudioTrimmerEngine.buildWavHeader(pcmDataSizeBytes = 1000, sampleRate = 44100)
         assertEquals(44, header.size)
         assertEquals('R'.code.toByte(), header[0])
         assertEquals('W'.code.toByte(), header[8])
 
-        val engine = AudioSynthEngine()
-        val blueprint = AiSongBlueprint(
-            title = "Test Groove",
-            style = "Afrobeats",
-            bpm = 110,
-            musicalKey = "C Minor",
-            chordMidiNotes = listOf(48, 53, 55, 51),
-            melodyMidiNotes = listOf(60, 0, 63, 67, 65, 0, 63, 60, 67, 0, 70, 67, 65, 63, 60, 0),
-            kickSteps = listOf(1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0),
-            snareSteps = listOf(0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0),
-            hiHatSteps = listOf(1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1),
-            lyrics = "Instrumental test",
-            productionNotes = "Test mix"
+        val result = LocalMoodScanner.classifyDeterministic(
+            trackId = 7L,
+            title = "Happy Sunshine Dance",
+            artist = "Kene",
+            album = "Summer",
+            genre = "Pop"
         )
-        val pcm = engine.renderMixPcm16(
-            blueprint = blueprint,
-            selectedPads = setOf(StudioSoundPad.WARM_RHODES, StudioSoundPad.LOFI_KIT),
-            voicePcm22k = ShortArray(2000) { 1200 }
-        )
-        assertTrue(pcm.size > 44100 * 10)
-        assertTrue(pcm.any { it != 0.toShort() })
-        engine.release()
+        assertTrue(result.mood == MuzikMood.HAPPY || result.mood == MuzikMood.DANCE)
+        assertTrue(result.bpm in 60..190)
     }
 }

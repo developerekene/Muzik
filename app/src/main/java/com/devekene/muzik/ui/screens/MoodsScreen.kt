@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -96,7 +95,6 @@ fun MoodsScreen(
     onPlayRandomForMood: (MuzikMood) -> Unit,
     onPlayTrackInMood: (AudioTrack, List<AudioTrack>) -> Unit,
     onScanLocalMoods: () -> Unit,
-    onRefineMoodsWithAi: () -> Unit,
     onReassignTrackMood: (AudioTrack, MuzikMood) -> Unit,
     onToggleFavorite: (AudioTrack) -> Unit,
     onOpenTrackMenu: (AudioTrack) -> Unit,
@@ -222,40 +220,24 @@ fun MoodsScreen(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Button(
+                        onClick = onScanLocalMoods,
+                        enabled = !scanProgress.isScanning && allTracks.isNotEmpty(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("scan_local_moods_button")
                     ) {
-                        Button(
-                            onClick = onScanLocalMoods,
-                            enabled = !scanProgress.isScanning && allTracks.isNotEmpty(),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("scan_local_moods_button")
-                        ) {
-                            if (scanProgress.isScanning) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                            } else {
-                                Icon(Icons.Rounded.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text("Scan Offline", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (scanProgress.isScanning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Icon(Icons.Rounded.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
                         }
-                        FilledTonalButton(
-                            onClick = onRefineMoodsWithAi,
-                            enabled = !scanProgress.isScanning && allTracks.isNotEmpty(),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("ai_refine_moods_button")
-                        ) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("AI Refine", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text("Scan Local Songs", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -353,7 +335,7 @@ fun MoodsScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Tap Scan Offline or AI Refine above, or edit any track's mood tag.",
+                                text = "Tap Scan Local Songs above, or edit any track's mood tag.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

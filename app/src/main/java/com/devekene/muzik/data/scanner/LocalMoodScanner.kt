@@ -1,54 +1,22 @@
-package com.devekene.muzik.ai
+package com.devekene.muzik.data.scanner
 
 import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
-import android.util.Log
 import com.devekene.muzik.data.model.AudioTrack
 import com.devekene.muzik.data.model.MuzikMood
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import org.json.JSONArray
-import org.json.JSONObject
 import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.sqrt
-
-private const val TAG = "MoodScannerEngine"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
 
 data class MoodAnalysisResult(
     val trackId: Long,
     val mood: MuzikMood,
     val bpm: Int
-)
-
-data class CleanedTrackTags(
-    val title: String,
-    val artist: String,
-    val album: String,
-    val genre: String,
-    val mood: MuzikMood,
-    val year: Int
 )
 
 data class AcousticFeatureVector(
@@ -58,101 +26,12 @@ data class AcousticFeatureVector(
     val estimatedBpm: Int
 )
 
-class MoodScannerEngine(private val context: Context) {
+/**
+ * 100% on-device local mood & BPM analyzer using Android MediaCodec acoustic analysis
+ * and metadata classification — requires zero internet or backend services.
+ */
+class LocalMoodScanner(private val context: Context) {
 
-    private val moodBatchSchema = Schema.obj(
-        properties = mapOf(
-            "assignments" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "trackId" to Schema.integer(),
-                        "mood" to Schema.enumeration(
-                            values = MuzikMood.entries.map { it.id },
-                            description = "Best matching mood ID"
-                        ),
-                        "bpm" to Schema.integer(description = "Estimated tempo BPM between 60 and 180")
-                    )
-                ),
-                description = "Mood and BPM classification for each input track"
-            )
-        )
-    )
-
-    private val tagCleanupSchema = Schema.obj(
-        properties = mapOf(
-            "title" to Schema.string(description = "Clean song title without file extensions, track numbers, or bitrate junk"),
-            "artist" to Schema.string(description = "Clean artist name"),
-            "album" to Schema.string(description = "Clean album or single name"),
-            "genre" to Schema.string(description = "Clean music genre"),
-            "mood" to Schema.enumeration(values = MuzikMood.entries.map { it.id }),
-            "year" to Schema.integer(description = "Release year if known, or 0 if unknown")
-        )
-    )
-
-    private fun createModel(modelName: String, level: ThinkingLevel, schema: Schema): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = schema
-                maxOutputTokens = 4096
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
-                }
-            }
-        )
-
-    private val primaryMoodModel by lazy {
-        createModel("gemini-4-hydrogen", ThinkingLevel.LOW, moodBatchSchema)
-    }
-
-    private val fallbackMoodModel by lazy {
-        createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, moodBatchSchema)
-    }
-
-    private val primaryTagModel by lazy {
-        createModel("gemini-4-hydrogen", ThinkingLevel.LOW, tagCleanupSchema)
-    }
-
-    private val fallbackTagModel by lazy {
-        createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, tagCleanupSchema)
-    }
-
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) return true
-        if (e is ServerException) {
-            val msg = e.message.orEmpty().lowercase()
-            if ("app check" in msg || Regex("\\b(?:400|401|403)\\b").containsMatchIn(msg)) return false
-            return Regex("\\b(?:429|503|504)\\b").containsMatchIn(msg) ||
-                listOf("unavailable", "overloaded", "high demand", "quota", "rate limit", "deadline exceeded")
-                    .any { it in msg }
-        }
-        return false
-    }
-
-    private suspend fun <T> runWithFallback(
-        primary: GenerativeModel,
-        fallback: GenerativeModel,
-        block: suspend (GenerativeModel) -> T
-    ): T {
-        try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out; falling back", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary model transient error; falling back", e)
-        }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
-    }
-
-    /**
-     * Scans a track locally on-device (fast PCM snippet acoustic analysis + metadata heuristics)
-     * so mood tagging works 100% offline with zero network dependency.
-     */
     suspend fun analyzeTrackLocally(track: AudioTrack): MoodAnalysisResult = withContext(Dispatchers.IO) {
         val acoustic = runCatching { extractAcousticSnippet(Uri.parse(track.uriString), track.durationMs) }.getOrNull()
         classifyDeterministic(
@@ -163,99 +42,6 @@ class MoodScannerEngine(private val context: Context) {
             genre = track.genre,
             durationMs = track.durationMs,
             acoustic = acoustic
-        )
-    }
-
-    /**
-     * Deep AI mood & BPM refinement over a batch of tracks using Firebase AI Logic.
-     */
-    suspend fun refineMoodsWithAi(tracks: List<AudioTrack>): List<MoodAnalysisResult> {
-        if (tracks.isEmpty()) return emptyList()
-        val batch = tracks.take(40)
-        val catalog = buildString {
-            batch.forEach { t ->
-                appendLine("trackId=${t.id} | title=${t.title} | artist=${t.artist} | genre=${t.genre} | currentBpm=${t.bpm} | durationSec=${t.durationMs / 1000}")
-            }
-        }
-        val prompt = buildString {
-            appendLine("Classify every local song below into its single best emotional/listening mood and realistic BPM.")
-            appendLine("Allowed moods: ${MuzikMood.entries.joinToString(", ") { it.id }}.")
-            appendLine("Use emotional cues from song title, artist style, and genre:")
-            appendLine("- happy: upbeat, joyful, sunshine, feel-good")
-            appendLine("- sad: melancholic, blue, somber, slow tearful songs")
-            appendLine("- dance: EDM, house, club, party, disco, amapiano club")
-            appendLine("- bouncy: Afrobeats, hip-hop bounce, funky grooves, rhythmic pop")
-            appendLine("- alone: introspective, solitary, ambient indie, quiet reflection")
-            appendLine("- heartbreak: breakup, missing someone, pain, lost love ballads")
-            appendLine("- chill: lo-fi, acoustic, smooth R&B, neo-soul, relaxed")
-            appendLine("- workout: high-energy hype, rap anthems, rock/electronic adrenaline")
-            appendLine("- focus: instrumental, classical, piano, study beats")
-            appendLine("- late_night: moody nocturnal R&B, synthwave, midnight drive")
-            appendLine()
-            append(catalog)
-        }
-
-        val jsonText = runWithFallback(primaryMoodModel, fallbackMoodModel) { model ->
-            val sb = StringBuilder()
-            model.generateContentStream(content { text(prompt) }).collect { chunk ->
-                sb.append(chunk.text.orEmpty())
-            }
-            sb.toString()
-        }
-        if (jsonText.isBlank()) {
-            throw IllegalStateException("AI Mood Scanner returned an empty response.")
-        }
-
-        val obj = JSONObject(jsonText)
-        val arr: JSONArray = obj.optJSONArray("assignments") ?: JSONArray()
-        val results = mutableListOf<MoodAnalysisResult>()
-        val validIds = batch.map { it.id }.toSet()
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            val id = item.optLong("trackId", Long.MIN_VALUE)
-            if (id !in validIds) continue
-            val mood = MuzikMood.fromTag(item.optString("mood")) ?: MuzikMood.CHILL
-            val bpm = item.optInt("bpm", mood.targetBpmRange.first + 8).coerceIn(58, 185)
-            results.add(MoodAnalysisResult(trackId = id, mood = mood, bpm = bpm))
-        }
-        return results
-    }
-
-    /**
-     * Uses Firebase AI Logic to clean messy local audio filenames and tags into polished ID3 metadata.
-     */
-    suspend fun cleanTrackTagsWithAi(track: AudioTrack): CleanedTrackTags {
-        val prompt = buildString {
-            appendLine("Clean and normalize this local music file's metadata tags.")
-            appendLine("Strip junk suffixes like '(Official Audio)', '[320kbps]', 'HQ', underscores, website domains, and leading track numbers from the title.")
-            appendLine("If the title actually contains 'Artist - Song Title', split them properly.")
-            appendLine("Raw Title: ${track.title}")
-            appendLine("Raw Artist: ${track.artist}")
-            appendLine("Raw Album: ${track.album}")
-            appendLine("Raw Genre: ${track.genre}")
-            appendLine("Folder: ${track.folderPath}")
-            appendLine("Existing Year: ${track.trackYear}")
-        }
-
-        val jsonText = runWithFallback(primaryTagModel, fallbackTagModel) { model ->
-            val sb = StringBuilder()
-            model.generateContentStream(content { text(prompt) }).collect { chunk ->
-                sb.append(chunk.text.orEmpty())
-            }
-            sb.toString()
-        }
-        if (jsonText.isBlank()) {
-            throw IllegalStateException("AI Tag Cleaner returned an empty response.")
-        }
-
-        val obj = JSONObject(jsonText)
-        return CleanedTrackTags(
-            title = obj.optString("title").trim().ifBlank { track.title },
-            artist = obj.optString("artist").trim().ifBlank { track.artist },
-            album = obj.optString("album").trim().ifBlank { track.album },
-            genre = obj.optString("genre").trim().ifBlank { track.genre },
-            mood = MuzikMood.fromTag(obj.optString("mood")) ?: track.resolvedMood ?: MuzikMood.CHILL,
-            year = obj.optInt("year", track.trackYear).coerceIn(0, 2100)
         )
     }
 
@@ -299,7 +85,7 @@ class MoodScannerEngine(private val context: Context) {
             codec.configure(format, null, null, 0)
             codec.start()
 
-            val maxSamples = sampleRate * 3 // ~3 seconds of mono summary
+            val maxSamples = sampleRate * 3
             val mono = FloatArray(maxSamples)
             var collected = 0
             val info = MediaCodec.BufferInfo()
@@ -380,8 +166,7 @@ class MoodScannerEngine(private val context: Context) {
             val zcr = (zeroCrossings.toFloat() / count.coerceAtLeast(1)).coerceIn(0f, 1f)
             val bassRatio = sqrt((bassSq / sqSum.coerceAtLeast(1e-9)).coerceIn(0.0, 1.0)).toFloat()
 
-            // Envelope peak onset spacing for rough BPM estimation (65..170 BPM)
-            val hop = (sampleRate / 40).coerceAtLeast(1) // 25ms frames
+            val hop = (sampleRate / 40).coerceAtLeast(1)
             val envLen = count / hop
             val env = FloatArray(envLen)
             for (f in 0 until envLen) {
@@ -390,10 +175,10 @@ class MoodScannerEngine(private val context: Context) {
                 for (j in 0 until hop) e += abs(mono[base + j])
                 env[f] = e / hop
             }
-            var bestLag = 20 // 20 * 25ms = 500ms => 120 BPM
+            var bestLag = 20
             var bestCorr = -1.0
-            val minLag = 14 // ~171 BPM
-            val maxLag = minOf(38, envLen / 2) // ~63 BPM
+            val minLag = 14
+            val maxLag = minOf(38, envLen / 2)
             for (lag in minLag..maxLag) {
                 var corr = 0.0
                 for (i in 0 until envLen - lag) {
@@ -413,9 +198,6 @@ class MoodScannerEngine(private val context: Context) {
             )
         }
 
-        /**
-         * Pure deterministic classifier usable both offline on-device and in JVM unit tests.
-         */
         fun classifyDeterministic(
             trackId: Long,
             title: String,
@@ -464,7 +246,6 @@ class MoodScannerEngine(private val context: Context) {
                     else -> MuzikMood.CHILL
                 }
             } else {
-                // Stable spread across moods using track attributes when neither keywords nor PCM exist
                 val buckets = listOf(
                     MuzikMood.BOUNCY,
                     MuzikMood.CHILL,

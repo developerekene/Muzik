@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Favorite
@@ -99,7 +98,6 @@ fun HomeScreen(
     onOpenBluetoothSheet: () -> Unit,
     onScanDeviceAudio: () -> Unit,
     onImportFiles: () -> Unit,
-    onOpenSmartDj: () -> Unit,
     onOpenReplayStats: () -> Unit,
     onOpenListenTogether: () -> Unit,
     onOpenMoods: () -> Unit = {},
@@ -298,24 +296,6 @@ fun HomeScreen(
                             colors = AssistChipDefaults.assistChipColors(
                                 containerColor = MaterialTheme.colorScheme.surface
                             )
-                        )
-                    }
-                    item {
-                        AssistChip(
-                            onClick = onOpenSmartDj,
-                            label = { Text("AI Smart DJ") },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            colors = AssistChipDefaults.assistChipColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            ),
-                            modifier = Modifier.testTag("quick_access_smart_dj")
                         )
                     }
                     item {

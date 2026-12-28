@@ -1,13 +1,5 @@
 package com.devekene.muzik
 
-import com.devekene.muzik.ai.AcousticFeatureVector
-import com.devekene.muzik.ai.AiSongBlueprint
-import com.devekene.muzik.ai.AudioSynthEngine
-import com.devekene.muzik.ai.MoodScannerEngine
-import com.devekene.muzik.ai.StudioMixSettings
-import com.devekene.muzik.ai.StudioSoundPad
-import com.devekene.muzik.ai.buildWavHeader
-import com.devekene.muzik.ai.midiToFrequencyHz
 import com.devekene.muzik.data.local.ListeningSessionEntity
 import com.devekene.muzik.data.model.AudioTrack
 import com.devekene.muzik.data.model.EqPreset
@@ -15,8 +7,11 @@ import com.devekene.muzik.data.model.MasteringProfile
 import com.devekene.muzik.data.model.MuzikMood
 import com.devekene.muzik.data.model.SmartPlaylistRule
 import com.devekene.muzik.data.model.StemMixState
+import com.devekene.muzik.data.online.OnlineMusicRepository
 import com.devekene.muzik.data.repository.MuzikRepository
 import com.devekene.muzik.data.repository.SmartPlaylistEngine
+import com.devekene.muzik.data.scanner.AcousticFeatureVector
+import com.devekene.muzik.data.scanner.LocalMoodScanner
 import com.devekene.muzik.playback.AudioTrimmerEngine
 import com.devekene.muzik.playback.EqualizerManager
 import com.devekene.muzik.playback.HeadphoneAutoEqCatalog
@@ -137,7 +132,7 @@ class ExampleUnitTest {
 
     @Test
     fun moodScannerClassifiesKeywordsAndAcousticVectors() {
-        val heartbreak = MoodScannerEngine.classifyDeterministic(
+        val heartbreak = LocalMoodScanner.classifyDeterministic(
             trackId = 1L,
             title = "Broken Heartbreak Goodbye",
             artist = "Nova",
@@ -146,7 +141,7 @@ class ExampleUnitTest {
         )
         assertEquals(MuzikMood.HEARTBREAK, heartbreak.mood)
 
-        val bouncy = MoodScannerEngine.classifyDeterministic(
+        val bouncy = LocalMoodScanner.classifyDeterministic(
             trackId = 2L,
             title = "Lagos Sunset",
             artist = "Kene",
@@ -155,7 +150,7 @@ class ExampleUnitTest {
         )
         assertEquals(MuzikMood.BOUNCY, bouncy.mood)
 
-        val alone = MoodScannerEngine.classifyDeterministic(
+        val alone = LocalMoodScanner.classifyDeterministic(
             trackId = 3L,
             title = "Walking Alone in Solitude",
             artist = "Echo",
@@ -164,7 +159,7 @@ class ExampleUnitTest {
         )
         assertEquals(MuzikMood.ALONE, alone.mood)
 
-        val danceByAcoustics = MoodScannerEngine.classifyDeterministic(
+        val danceByAcoustics = LocalMoodScanner.classifyDeterministic(
             trackId = 4L,
             title = "Untitled 04",
             artist = "Unknown",
@@ -286,70 +281,52 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun multiTrackSynthEngineSupportsStemsSoloMuteVocalFxAndMastering() {
-        assertEquals(440.0, midiToFrequencyHz(69), 0.01)
-        val header = buildWavHeader(pcmDataSizeBytes = 1000, sampleRate = 44100)
+    fun wavHeaderAndOnlineMusicUrlHelpersWorkReliably() {
+        val header = AudioTrimmerEngine.buildWavHeader(pcmDataSizeBytes = 1000, sampleRate = 44100)
         assertEquals(44, header.size)
         assertEquals('R'.code.toByte(), header[0])
         assertEquals('I'.code.toByte(), header[1])
         assertEquals('W'.code.toByte(), header[8])
         assertEquals('E'.code.toByte(), header[11])
 
-        val engine = AudioSynthEngine()
-        val blueprint = AiSongBlueprint(
-            title = "Sunset Groove",
-            style = "Afrobeats",
-            bpm = 108,
-            musicalKey = "C Minor",
-            chordMidiNotes = listOf(48, 53, 55, 51),
-            melodyMidiNotes = listOf(60, 0, 63, 67, 65, 0, 63, 60, 67, 0, 70, 67, 65, 63, 60, 0),
-            kickSteps = listOf(1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0),
-            snareSteps = listOf(0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0),
-            hiHatSteps = listOf(1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1),
-            lyrics = "Golden evening skies\nDancing under city lights",
-            productionNotes = "Test mix"
+        assertTrue(OnlineMusicRepository.looksLikeUrl("https://example.com/song.mp3"))
+        assertTrue(OnlineMusicRepository.looksLikeUrl("www.example.com/track.mp3"))
+        assertFalse(OnlineMusicRepository.looksLikeUrl("Burna Boy Last Last"))
+
+        assertEquals(
+            "https://example.com/audio.mp3",
+            OnlineMusicRepository.normalizeHttpsUrl("example.com/audio.mp3")
+        )
+        assertEquals(
+            "Midnight Groove.mp3",
+            OnlineMusicRepository.sanitizeMp3Filename("Midnight: Groove?!")
+        )
+        assertEquals(
+            "Kene - Midnight Groove.mp3",
+            OnlineMusicRepository.sanitizeMp3Filename("Midnight: Groove?!", "Kene")
+        )
+        assertEquals(
+            "Sunset Vibes",
+            OnlineMusicRepository.inferTitleFromUrl("https://cdn.example.com/audio/Sunset_Vibes.mp3?token=123")
         )
 
-        val stems = engine.synthesizeStemTracks(
-            blueprint = blueprint,
-            selectedPads = setOf(StudioSoundPad.WARM_RHODES, StudioSoundPad.LOFI_KIT, StudioSoundPad.SUB_808),
-            voicePcm22k = ShortArray(4000) { idx -> (sin(idx * 0.12) * 8000).toInt().toShort() }
+        val htmlWithOgAudio = """
+            <html><head>
+            <meta property="og:audio" content="https://media.example.com/tracks/hero.mp3" />
+            </head><body></body></html>
+        """.trimIndent()
+        assertEquals(
+            "https://media.example.com/tracks/hero.mp3",
+            OnlineMusicRepository.extractAudioUrlFromHtml(htmlWithOgAudio, "https://media.example.com/page")
         )
-        assertTrue(stems.hasVoice)
-        assertTrue(stems.totalSamples > 44100 * 10)
-        assertTrue(stems.drums.any { it != 0.0 })
-        assertTrue(stems.bass.any { it != 0.0 })
-        assertTrue(stems.chords.any { it != 0.0 })
 
-        val fullMix = engine.renderStemsToPcm16(
-            stems,
-            StudioMixSettings(
-                vocalReverb = 0.5f,
-                vocalPitchWarmth = 0.6f,
-                masteringProfile = MasteringProfile.WARM_ANALOG
-            )
+        val htmlWithRelativeAudioTag = """
+            <html><body><audio controls><source src="/files/demo_song.mp3" type="audio/mpeg"></audio></body></html>
+        """.trimIndent()
+        assertEquals(
+            "https://media.example.com/files/demo_song.mp3",
+            OnlineMusicRepository.extractAudioUrlFromHtml(htmlWithRelativeAudioTag, "https://media.example.com/listen")
         )
-        assertTrue(fullMix.any { it != 0.toShort() })
-
-        val soloDrums = engine.renderStemsToPcm16(
-            stems,
-            StudioMixSettings(soloTrack = "drums", masteringProfile = MasteringProfile.OFF)
-        )
-        assertTrue(soloDrums.any { it != 0.toShort() })
-        assertFalse(fullMix.contentEquals(soloDrums))
-
-        val allMuted = engine.renderStemsToPcm16(
-            stems,
-            StudioMixSettings(
-                voiceMuted = true,
-                chordsMuted = true,
-                bassMuted = true,
-                drumsMuted = true,
-                masteringProfile = MasteringProfile.OFF
-            )
-        )
-        assertTrue(allMuted.all { it == 0.toShort() })
-        engine.release()
     }
 
     @Test

@@ -12,8 +12,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import com.devekene.muzik.ai.buildWavHeader
-import com.devekene.muzik.ai.shortsToLittleEndianBytes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -399,6 +397,54 @@ class AudioTrimmerEngine(private val context: Context) {
                 val srcPos = (i * ratio).toInt().coerceIn(0, pcm.lastIndex)
                 pcm[srcPos]
             }
+        }
+
+        fun buildWavHeader(
+            pcmDataSizeBytes: Int,
+            sampleRate: Int,
+            channels: Int = 1,
+            bitsPerSample: Int = 16
+        ): ByteArray {
+            val byteRate = sampleRate * channels * (bitsPerSample / 8)
+            val blockAlign = channels * (bitsPerSample / 8)
+            val totalDataLen = pcmDataSizeBytes + 36
+            return byteArrayOf(
+                'R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte(),
+                (totalDataLen and 0xff).toByte(),
+                ((totalDataLen shr 8) and 0xff).toByte(),
+                ((totalDataLen shr 16) and 0xff).toByte(),
+                ((totalDataLen shr 24) and 0xff).toByte(),
+                'W'.code.toByte(), 'A'.code.toByte(), 'V'.code.toByte(), 'E'.code.toByte(),
+                'f'.code.toByte(), 'm'.code.toByte(), 't'.code.toByte(), ' '.code.toByte(),
+                16, 0, 0, 0,
+                1, 0,
+                channels.toByte(), 0,
+                (sampleRate and 0xff).toByte(),
+                ((sampleRate shr 8) and 0xff).toByte(),
+                ((sampleRate shr 16) and 0xff).toByte(),
+                ((sampleRate shr 24) and 0xff).toByte(),
+                (byteRate and 0xff).toByte(),
+                ((byteRate shr 8) and 0xff).toByte(),
+                ((byteRate shr 16) and 0xff).toByte(),
+                ((byteRate shr 24) and 0xff).toByte(),
+                blockAlign.toByte(), 0,
+                bitsPerSample.toByte(), 0,
+                'd'.code.toByte(), 'a'.code.toByte(), 't'.code.toByte(), 'a'.code.toByte(),
+                (pcmDataSizeBytes and 0xff).toByte(),
+                ((pcmDataSizeBytes shr 8) and 0xff).toByte(),
+                ((pcmDataSizeBytes shr 16) and 0xff).toByte(),
+                ((pcmDataSizeBytes shr 24) and 0xff).toByte()
+            )
+        }
+
+        fun shortsToLittleEndianBytes(samples: ShortArray): ByteArray {
+            val bytes = ByteArray(samples.size * 2)
+            for (i in samples.indices) {
+                val v = samples[i].toInt()
+                bytes[i * 2] = (v and 0xff).toByte()
+                bytes[i * 2 + 1] = ((v shr 8) and 0xff).toByte()
+            }
+            return bytes
         }
 
         private fun fallbackWaveform(barCount: Int): List<Float> =

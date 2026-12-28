@@ -2,7 +2,6 @@ package com.devekene.muzik.data.repository
 
 import android.content.Context
 import android.net.Uri
-import com.devekene.muzik.ai.MoodScannerEngine
 import com.devekene.muzik.data.local.EqPresetEntity
 import com.devekene.muzik.data.local.ListeningSessionEntity
 import com.devekene.muzik.data.local.MuzikDao
@@ -29,6 +28,7 @@ import com.devekene.muzik.data.model.ThemeMode
 import com.devekene.muzik.data.model.TrackBookmark
 import com.devekene.muzik.data.model.VisualizerMode
 import com.devekene.muzik.data.scanner.LocalAudioScanner
+import com.devekene.muzik.data.scanner.LocalMoodScanner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -189,26 +189,33 @@ class MuzikRepository(
         return imported.map { it.toDomain() }
     }
 
-    suspend fun addAiGeneratedTrack(
+    suspend fun addLocalAudioTrack(
         uriString: String,
         title: String,
-        genre: String,
-        durationMs: Long,
-        formatLabel: String = "WAV",
-        mimeType: String = "audio/wav",
+        artist: String = "Unknown Artist",
+        album: String = "Muzik Downloads",
+        genre: String = "Downloaded",
+        durationMs: Long = 180_000L,
+        albumArtUri: String? = null,
+        formatLabel: String = "MP3",
+        mimeType: String = "audio/mpeg",
+        bitrateKbps: Int = 192,
+        fileSizeBytes: Long = 0L,
         lrcLyrics: String? = null,
-        bpm: Int = 110,
-        folderPath: String = "Muzik Creations"
+        bpm: Int = 0,
+        folderPath: String = "Music/Muzik Downloads"
     ): AudioTrack {
         val id = -(kotlin.math.abs(uriString.hashCode().toLong()) + 10_000L)
         val isLossless = formatLabel.equals("WAV", ignoreCase = true) || formatLabel.equals("FLAC", ignoreCase = true)
-        val cleanTitle = title.trim().ifBlank { "Generated Music Track" }
-        val cleanGenre = genre.trim().ifBlank { "Original" }
-        val mood = MoodScannerEngine.classifyDeterministic(
+        val cleanTitle = title.trim().ifBlank { "Downloaded Track" }
+        val cleanArtist = artist.trim().ifBlank { "Unknown Artist" }
+        val cleanAlbum = album.trim().ifBlank { "Muzik Downloads" }
+        val cleanGenre = genre.trim().ifBlank { "Downloaded" }
+        val mood = LocalMoodScanner.classifyDeterministic(
             trackId = id,
             title = cleanTitle,
-            artist = "Muzik Studio",
-            album = "Generate Music Creations",
+            artist = cleanArtist,
+            album = cleanAlbum,
             genre = cleanGenre,
             durationMs = durationMs
         )
@@ -216,21 +223,22 @@ class MuzikRepository(
             id = id,
             uriString = uriString,
             title = cleanTitle,
-            artist = "Muzik Studio",
-            album = "Generate Music Creations",
+            artist = cleanArtist,
+            album = cleanAlbum,
             genre = cleanGenre,
             durationMs = durationMs.coerceAtLeast(1000L),
-            albumArtUri = null,
+            albumArtUri = albumArtUri,
             mimeType = mimeType,
             formatLabel = formatLabel,
             sampleRateHz = 44100,
-            bitrateKbps = if (isLossless) 705 else 192,
+            bitrateKbps = if (bitrateKbps > 0) bitrateKbps else if (isLossless) 705 else 192,
             isLossless = isLossless,
             isOfflineAvailable = true,
             dateAdded = System.currentTimeMillis(),
             moodTag = mood.mood.id,
             bpm = if (bpm > 0) bpm else mood.bpm,
-            folderPath = folderPath
+            folderPath = folderPath,
+            fileSizeBytes = fileSizeBytes.coerceAtLeast(0L)
         )
         dao.upsertTrack(entity)
         if (!lrcLyrics.isNullOrBlank()) {

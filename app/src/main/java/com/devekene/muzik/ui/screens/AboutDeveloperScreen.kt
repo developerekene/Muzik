@@ -164,7 +164,7 @@ fun AboutDeveloperScreen(
                     }
 
                     Text(
-                        text = "Muzik is crafted for high-fidelity offline listening, customizable studio sound, and AI-assisted music creation. Have feedback, feature ideas, or partnership inquiries? Reach out directly.",
+                        text = "Muzik is crafted for high-fidelity offline listening, customizable studio sound, and local music organization. Have feedback, feature ideas, or partnership inquiries? Reach out directly.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -155,7 +155,9 @@ fun BackupRestoreScreen(
                     ArchiveStatRow("Synced LRC Lyrics", "${preview.lyricsCount}")
                     ArchiveStatRow("Track Bookmarks", "${preview.bookmarksCount}")
                     ArchiveStatRow("Muzik Replay History Logs", "${preview.listeningSessionsCount}")
-                    ArchiveStatRow("Generate Music Draft Projects", "${preview.draftsCount}")
+                    if (preview.draftsCount > 0) {
+                        ArchiveStatRow("Archived Legacy Projects", "${preview.draftsCount}")
+                    }
                 }
             }
         }

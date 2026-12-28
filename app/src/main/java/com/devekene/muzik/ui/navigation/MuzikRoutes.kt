@@ -12,7 +12,7 @@ data object LibraryRoute
 data object PlaylistsRoute
 
 @Serializable
-data object AiStudioRoute
+data object SearchOnlineRoute
 
 @Serializable
 data object StudioRoute
